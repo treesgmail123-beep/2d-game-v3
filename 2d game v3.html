@@ -1,0 +1,3217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixel Quest</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      background-color: #08080c;
+      color: #f4f4f8;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    #game-wrapper {
+      position: relative;
+      border: 4px solid #4a4e69;
+      box-shadow: 0 0 30px rgba(0, 0, 0, 0.9);
+      background-color: #000000;
+      line-height: 0;
+    }
+
+    canvas {
+      display: block;
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      width: 768px;
+      height: 432px;
+      transform-origin: center center;
+      transition: transform 0.12s ease-out;
+    }
+
+    #controls-bar {
+      margin-top: 12px;
+      font-size: 14px;
+      color: #9a8c98;
+      text-align: center;
+      letter-spacing: 0.5px;
+    }
+
+    span.key {
+      background: #2b2d42;
+      color: #edf2f4;
+      padding: 2px 6px;
+      border: 1px solid #8d99ae;
+      border-radius: 3px;
+      font-weight: bold;
+    }
+
+    @media (max-width: 800px) {
+      canvas {
+        width: 96vw;
+        height: 54vw;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="game-wrapper">
+    <canvas id="gameCanvas" width="384" height="216"></canvas>
+  </div>
+
+  <div id="controls-bar">
+    Move: <span class="key">A</span> / <span class="key">D</span> or <span class="key">◀</span> / <span class="key">▶</span> &nbsp;|&nbsp;
+    Jump: <span class="key">W</span> / <span class="key">▲</span> / <span class="key">SPACE</span> &nbsp;|&nbsp;
+    3D Turn: <span class="key">Q</span> / <span class="key">E</span> &nbsp;|&nbsp;
+    Restart: <span class="key">R</span>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const GAME_WIDTH = 384;
+    const GAME_HEIGHT = 216;
+    const TILE_SIZE = 16;
+
+    const TARGET_FPS = 60;
+    const STEP_MS = 1000 / TARGET_FPS;
+    let lastTimestamp = 0;
+    let accumulator = 0;
+
+    const BASE_GRAVITY = 0.24;
+    const FRICTION = 0.80;
+    const BASE_ACCEL = 0.35;
+    const BASE_MAX_SPEED = 1.55;
+    const BASE_JUMP_FORCE = -5.2;
+    const MAX_FALL_SPEED = 4.2;
+
+    let gameState = 'START';
+    let currentLevelIndex = 0;
+    let score = 0;
+    let lives = 3;
+    let frameCount = 0;
+
+    let settingsOpen = false;
+    let codeFocused = false;
+    let codeInput = '';
+    let codeStatus = '';
+
+    const ZOOM_LEVELS = [0.75, 1.0, 1.25, 1.5];
+    const FIRE_MODES = ['HIGH', 'LOW', 'OFF'];
+    const ENVIRONMENTS = ['DEFAULT', 'COTTON_CANDY', 'FOREST', 'MOUNTAINS', 'DESERT'];
+    const ENV_LABELS = {
+      DEFAULT: 'DEFAULT',
+      COTTON_CANDY: 'CANDY LAND',
+      FOREST: 'FOREST',
+      MOUNTAINS: 'MOUNTAINS',
+      DESERT: 'DESERT'
+    };
+
+    const settings = {
+      zoomIndex: 1,
+      fireModeIndex: 0,
+      particlesEnabled: true,
+      showHud: true
+    };
+
+    const cheats = {
+      unlocked: false,
+      menuOpen: false,
+      collapsed: false,
+      collapseProgress: 0,
+      scrollOffset: 0,
+      noclip: false,
+      godMode: false,
+      fly: false,
+      superSpeed: false,
+      superSlow: false,
+      superJump: false,
+      smallJump: false,
+      jellyZombieSwap: false,
+      dragEntity: false,
+      nightmareMode: false,
+      maze3D: false,
+      waterSim: false,
+      spawnTool: 'NONE', // 'NONE' | 'ZOMBIE' | 'JELLY' | 'RAINBOW'
+      envIndex: 0,
+      characterMode: 'DEFAULT',
+      idleTimer: 0,
+      lickCycleTimer: 0,
+      lickAnimFrames: 0,
+      rainbowTouchTimer: 0
+    };
+
+    const cheatMenu = {
+      x: 210,
+      y: 20,
+      w: 164,
+      fullH: 170,
+      barH: 17,
+      dragging: false,
+      dragOffsetX: 0,
+      dragOffsetY: 0
+    };
+
+    const nightmare = {
+      active: false,
+      monsterX: -48,
+      monsterY: 112,
+      armReach: 0,
+      caughtByArm: false,
+      distanceMiles: 0,
+      targetMiles: 5.0,
+      generatedCols: 24,
+      monsterBanished: false,
+      shakeFrames: 0
+    };
+
+    const mazeState = {
+      size: 13,
+      grid: [],
+      playerX: 1.5,
+      playerY: 1.5,
+      angle: 0,
+      goalX: 11.5,
+      goalY: 11.5,
+      mazesCleared: 0,
+      transitionFlash: 0
+    };
+
+    let cameraX = 0;
+    let draggedEntity = null;
+    let isPouringWater = false;
+    let pointerWorldX = 0;
+    let pointerWorldY = 0;
+    let waterDrops = [];
+
+    const keys = {
+      left: false,
+      right: false,
+      up: false,
+      down: false,
+      turnLeft: false,
+      turnRight: false
+    };
+
+    function getCurrentEnv() {
+      return ENVIRONMENTS[cheats.envIndex] || 'DEFAULT';
+    }
+
+    function cycleEnvironment() {
+      cheats.envIndex = (cheats.envIndex + 1) % ENVIRONMENTS.length;
+    }
+
+    function getCheatMenuCurrentHeight() {
+      return Math.round(cheatMenu.fullH - (cheatMenu.fullH - cheatMenu.barH) * cheats.collapseProgress);
+    }
+
+    function applyZoomStyle() {
+      const z = ZOOM_LEVELS[settings.zoomIndex];
+      canvas.style.transform = `scale(${z})`;
+    }
+
+    function getCanvasCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = GAME_WIDTH / rect.width;
+      const scaleY = GAME_HEIGHT / rect.height;
+      return {
+        x: (e.clientX - rect.left) * scaleX,
+        y: (e.clientY - rect.top) * scaleY
+      };
+    }
+
+    function isPointInRect(px, py, r) {
+      return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    }
+
+    function submitSecretCode() {
+      const cleaned = codeInput.trim();
+      if (cleaned === '1980') {
+        cheats.unlocked = true;
+        cheats.menuOpen = true;
+        cheats.collapsed = false;
+        cheats.collapseProgress = 0;
+        codeStatus = 'CHEAT MENU UNLOCKED';
+      } else {
+        codeStatus = 'INVALID CODE';
+      }
+    }
+
+    function generateMaze(size = 13) {
+      const n = size % 2 === 0 ? size + 1 : size;
+      mazeState.size = n;
+      const grid = Array.from({ length: n }, () => Array(n).fill(1));
+
+      function carve(cx, cy) {
+        grid[cy][cx] = 0;
+        const dirs = [
+          [0, -2],
+          [2, 0],
+          [0, 2],
+          [-2, 0]
+        ];
+        for (let i = dirs.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+        }
+        for (const [dx, dy] of dirs) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx > 0 && nx < n - 1 && ny > 0 && ny < n - 1 && grid[ny][nx] === 1) {
+            grid[cy + dy / 2][cx + dx / 2] = 0;
+            carve(nx, ny);
+          }
+        }
+      }
+
+      carve(1, 1);
+
+      for (let i = 0; i < Math.floor(n * 0.7); i++) {
+        const rx = 1 + Math.floor(Math.random() * (n - 2));
+        const ry = 1 + Math.floor(Math.random() * (n - 2));
+        if (grid[ry][rx] === 1 && !(rx === 1 && ry === 1)) {
+          const openNeighbors =
+            (grid[ry - 1][rx] === 0 ? 1 : 0) +
+            (grid[ry + 1][rx] === 0 ? 1 : 0) +
+            (grid[ry][rx - 1] === 0 ? 1 : 0) +
+            (grid[ry][rx + 1] === 0 ? 1 : 0);
+          if (openNeighbors >= 2) {
+            grid[ry][rx] = 0;
+          }
+        }
+      }
+
+      for (let y = 1; y < n - 1; y++) {
+        for (let x = 1; x < n - 1; x++) {
+          if (grid[y][x] === 1 && (x + y) % 3 === 0) {
+            grid[y][x] = 2;
+          }
+        }
+      }
+
+      grid[n - 2][n - 2] = 3;
+      mazeState.grid = grid;
+      mazeState.playerX = 1.5;
+      mazeState.playerY = 1.5;
+      mazeState.angle = 0;
+      mazeState.goalX = n - 1.5;
+      mazeState.goalY = n - 1.5;
+      mazeState.transitionFlash = 18;
+    }
+
+    function toggleMaze3D() {
+      cheats.maze3D = !cheats.maze3D;
+      if (cheats.maze3D) {
+        if (gameState === 'START') {
+          startGame();
+          cheats.maze3D = true;
+        }
+        generateMaze(13);
+      } else {
+        mazeState.transitionFlash = 14;
+      }
+    }
+
+    function getCheatMenuRows() {
+      return [
+        { key: 'env', label: 'ENV', type: 'env' },
+        { key: 'spawnZombie', label: 'SPAWN ZOMBIE', type: 'spawn', mode: 'ZOMBIE' },
+        { key: 'spawnJelly', label: 'SPAWN JELLY', type: 'spawn', mode: 'JELLY' },
+        { key: 'spawnRainbow', label: 'SPAWN RAINBOW', type: 'spawn', mode: 'RAINBOW' },
+        { key: 'waterSim', label: 'WATER SIM [BETA]', type: 'bool' },
+        { key: 'maze3D', label: '3D MAZE', type: 'maze3d' },
+        { key: 'noclip', label: 'NOCLIP', type: 'bool' },
+        { key: 'godMode', label: 'GOD MODE', type: 'bool' },
+        { key: 'fly', label: 'FLY MODE', type: 'bool' },
+        { key: 'superSpeed', label: 'SUPER SPEED', type: 'bool' },
+        { key: 'superSlow', label: 'SUPER SLOW', type: 'bool' },
+        { key: 'superJump', label: 'SUPER JUMP', type: 'bool' },
+        { key: 'smallJump', label: 'SMALL JUMP', type: 'bool' },
+        { key: 'jellyZombieSwap', label: 'JELLY/ZOMBIE', type: 'bool' },
+        { key: 'dragEntity', label: 'DRAG ENTITY', type: 'bool' },
+        { key: 'nightmareMode', label: 'NIGHTMARE MOD', type: 'nightmare' },
+        { key: 'greenBoy', label: 'GREEN HOODIE', type: 'char' },
+        { key: 'godCat', label: 'GOD CAT', type: 'char' }
+      ];
+    }
+
+    function spawnEnemyAt(wx, wy, kind) {
+      const clampedX = Math.max(TILE_SIZE, Math.min(nightmare.generatedCols * TILE_SIZE - TILE_SIZE * 1.5, wx));
+      const clampedY = Math.max(TILE_SIZE, Math.min(GAME_HEIGHT - TILE_SIZE * 2.5, wy));
+
+      if (kind === 'RAINBOW') {
+        enemies.push({
+          x: clampedX,
+          y: clampedY,
+          w: 14,
+          h: 11,
+          vx: 0,
+          vy: -1.5,
+          grounded: false,
+          kind: 'RAINBOW',
+          jumpCooldown: 20,
+          startX: clampedX - 48,
+          endX: clampedX + 48
+        });
+        spawnParticles(clampedX + 7, clampedY + 6, ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#6a4c93'], 14);
+      } else if (kind === 'ZOMBIE') {
+        enemies.push({
+          x: clampedX,
+          y: clampedY,
+          w: 14,
+          h: 12,
+          vx: 0.45,
+          vy: 0,
+          grounded: false,
+          kind: 'ZOMBIE',
+          jumpCooldown: 30,
+          startX: clampedX - 32,
+          endX: clampedX + 48
+        });
+        spawnParticles(clampedX + 7, clampedY + 6, ['#55a630', '#a3c4b5', '#b56576'], 10);
+      } else {
+        enemies.push({
+          x: clampedX,
+          y: clampedY,
+          w: 14,
+          h: 11,
+          vx: 0.42,
+          vy: 0,
+          grounded: false,
+          kind: 'JELLY',
+          jumpCooldown: 30,
+          startX: clampedX - 28,
+          endX: clampedX + 44
+        });
+        spawnParticles(clampedX + 7, clampedY + 6, ['#2a9d8f', '#9ef01a', '#ffffff'], 10);
+      }
+    }
+
+    function spawnWaterAt(wx, wy, count = 4) {
+      if (!settings.particlesEnabled) return;
+      for (let i = 0; i < count; i++) {
+        if (waterDrops.length >= 260) {
+          waterDrops.shift();
+        }
+        waterDrops.push({
+          x: wx + (Math.random() - 0.5) * 7,
+          y: wy + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * 0.9,
+          vy: 0.2 + Math.random() * 0.5,
+          life: 240 + Math.floor(Math.random() * 90),
+          settled: false
+        });
+      }
+    }
+
+    function activateNightmareMode() {
+      cheats.nightmareMode = true;
+      nightmare.active = true;
+      nightmare.monsterBanished = false;
+      nightmare.distanceMiles = 0;
+      nightmare.monsterX = player.x - 95;
+      nightmare.monsterY = player.y - 4;
+      nightmare.armReach = 0;
+      nightmare.caughtByArm = false;
+      nightmare.shakeFrames = 24;
+    }
+
+    function deactivateNightmareMode() {
+      cheats.nightmareMode = false;
+      nightmare.active = false;
+      nightmare.armReach = 0;
+      nightmare.caughtByArm = false;
+    }
+
+    function handleStartScreenClick(px, py) {
+      if (settingsOpen) {
+        const panel = { x: 82, y: 34, w: 220, h: 148 };
+        const closeBtn = { x: panel.x + panel.w - 18, y: panel.y + 6, w: 12, h: 12 };
+        const zoomRow = { x: panel.x + 12, y: panel.y + 28, w: panel.w - 24, h: 16 };
+        const fireRow = { x: panel.x + 12, y: panel.y + 48, w: panel.w - 24, h: 16 };
+        const partRow = { x: panel.x + 12, y: panel.y + 68, w: panel.w - 24, h: 16 };
+        const hudRow = { x: panel.x + 12, y: panel.y + 88, w: panel.w - 24, h: 16 };
+        const codeBox = { x: panel.x + 14, y: panel.y + 114, w: 122, h: 18 };
+        const applyBtn = { x: panel.x + 142, y: panel.y + 114, w: 64, h: 18 };
+
+        if (isPointInRect(px, py, closeBtn)) {
+          settingsOpen = false;
+          codeFocused = false;
+          return;
+        }
+        if (isPointInRect(px, py, zoomRow)) {
+          settings.zoomIndex = (settings.zoomIndex + 1) % ZOOM_LEVELS.length;
+          applyZoomStyle();
+          return;
+        }
+        if (isPointInRect(px, py, fireRow)) {
+          settings.fireModeIndex = (settings.fireModeIndex + 1) % FIRE_MODES.length;
+          return;
+        }
+        if (isPointInRect(px, py, partRow)) {
+          settings.particlesEnabled = !settings.particlesEnabled;
+          return;
+        }
+        if (isPointInRect(px, py, hudRow)) {
+          settings.showHud = !settings.showHud;
+          return;
+        }
+        if (isPointInRect(px, py, codeBox)) {
+          codeFocused = true;
+          return;
+        }
+        if (isPointInRect(px, py, applyBtn)) {
+          codeFocused = false;
+          submitSecretCode();
+          return;
+        }
+        if (!isPointInRect(px, py, panel)) {
+          settingsOpen = false;
+          codeFocused = false;
+        }
+        return;
+      }
+
+      const playBtn = { x: GAME_WIDTH / 2 - 64, y: 98, w: 128, h: 20 };
+      const settingsTextBtn = { x: GAME_WIDTH / 2 - 60, y: 124, w: 120, h: 14 };
+
+      if (isPointInRect(px, py, playBtn)) {
+        startGame();
+      } else if (isPointInRect(px, py, settingsTextBtn)) {
+        settingsOpen = true;
+        codeFocused = true;
+        codeStatus = '';
+      }
+    }
+
+    function handleCheatMenuClick(px, py) {
+      if (!cheats.menuOpen) return false;
+      const curH = getCheatMenuCurrentHeight();
+      const menuRect = { x: cheatMenu.x, y: cheatMenu.y, w: cheatMenu.w, h: curH };
+      if (!isPointInRect(px, py, menuRect)) return false;
+
+      const collapseBtn = { x: cheatMenu.x + cheatMenu.w - 28, y: cheatMenu.y + 3, w: 11, h: 11 };
+      const closeBtn = { x: cheatMenu.x + cheatMenu.w - 15, y: cheatMenu.y + 3, w: 11, h: 11 };
+
+      if (isPointInRect(px, py, collapseBtn)) {
+        cheats.collapsed = !cheats.collapsed;
+        return true;
+      }
+      if (isPointInRect(px, py, closeBtn)) {
+        cheats.menuOpen = false;
+        return true;
+      }
+
+      if (cheats.collapseProgress > 0.55) {
+        return true;
+      }
+
+      const rows = getCheatMenuRows();
+      const visibleCount = 7;
+      const maxScroll = Math.max(0, rows.length - visibleCount);
+      const startIdx = Math.max(0, Math.min(maxScroll, Math.round(cheats.scrollOffset)));
+
+      for (let i = 0; i < visibleCount; i++) {
+        const idx = startIdx + i;
+        if (idx >= rows.length) break;
+        const ry = cheatMenu.y + 20 + i * 18;
+        const rowRect = { x: cheatMenu.x + 6, y: ry, w: cheatMenu.w - 18, h: 15 };
+        if (isPointInRect(px, py, rowRect)) {
+          const item = rows[idx];
+          if (item.type === 'env') {
+            cycleEnvironment();
+          } else if (item.type === 'spawn') {
+            cheats.spawnTool = cheats.spawnTool === item.mode ? 'NONE' : item.mode;
+            if (cheats.spawnTool !== 'NONE') {
+              cheats.waterSim = false;
+              cheats.dragEntity = false;
+              draggedEntity = null;
+            }
+          } else if (item.type === 'maze3d') {
+            toggleMaze3D();
+          } else if (item.type === 'bool') {
+            cheats[item.key] = !cheats[item.key];
+            if (item.key === 'waterSim' && cheats.waterSim) {
+              cheats.spawnTool = 'NONE';
+              cheats.dragEntity = false;
+              draggedEntity = null;
+            }
+            if (item.key === 'dragEntity' && cheats.dragEntity) {
+              cheats.spawnTool = 'NONE';
+              cheats.waterSim = false;
+            }
+            if (item.key === 'superSpeed' && cheats.superSpeed) cheats.superSlow = false;
+            if (item.key === 'superSlow' && cheats.superSlow) cheats.superSpeed = false;
+            if (item.key === 'superJump' && cheats.superJump) cheats.smallJump = false;
+            if (item.key === 'smallJump' && cheats.smallJump) cheats.superJump = false;
+            if (item.key === 'fly' && cheats.fly) {
+              player.vy = 0;
+              player.grounded = false;
+            }
+          } else if (item.type === 'nightmare') {
+            if (!cheats.nightmareMode) {
+              activateNightmareMode();
+            } else {
+              deactivateNightmareMode();
+            }
+          } else if (item.type === 'char') {
+            if (item.key === 'greenBoy') {
+              cheats.characterMode = cheats.characterMode === 'GREEN_BOY' ? 'DEFAULT' : 'GREEN_BOY';
+            } else if (item.key === 'godCat') {
+              cheats.characterMode = cheats.characterMode === 'GOD_CAT' ? 'DEFAULT' : 'GOD_CAT';
+              cheats.idleTimer = 0;
+              cheats.lickCycleTimer = 0;
+              cheats.lickAnimFrames = 0;
+            }
+          }
+          return true;
+        }
+      }
+
+      return true;
+    }
+
+    function tryStartEntityDrag(worldX, worldY) {
+      if (!cheats.dragEntity || cheats.maze3D || gameState !== 'PLAYING') return false;
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        if (worldX >= e.x - 2 && worldX <= e.x + e.w + 2 && worldY >= e.y - 3 && worldY <= e.y + e.h + 2) {
+          draggedEntity = { ref: e, type: 'enemy', offsetX: worldX - e.x, offsetY: worldY - e.y };
+          return true;
+        }
+      }
+
+      for (let i = gems.length - 1; i >= 0; i--) {
+        const g = gems[i];
+        if (!g.collected && worldX >= g.x - 2 && worldX <= g.x + g.w + 2 && worldY >= g.y - 2 && worldY <= g.y + g.h + 2) {
+          draggedEntity = { ref: g, type: 'gem', offsetX: worldX - g.x, offsetY: worldY - g.y };
+          return true;
+        }
+      }
+
+      for (let i = spikes.length - 1; i >= 0; i--) {
+        const s = spikes[i];
+        if (worldX >= s.x - 2 && worldX <= s.x + s.w + 2 && worldY >= s.y - 2 && worldY <= s.y + s.h + 2) {
+          draggedEntity = { ref: s, type: 'spike', offsetX: worldX - s.x, offsetY: worldY - s.y };
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+      const pt = getCanvasCoords(e);
+      pointerWorldX = pt.x + cameraX;
+      pointerWorldY = pt.y;
+
+      if (cheats.menuOpen) {
+        const titleBar = { x: cheatMenu.x, y: cheatMenu.y, w: cheatMenu.w - 30, h: cheatMenu.barH };
+        if (isPointInRect(pt.x, pt.y, titleBar)) {
+          cheatMenu.dragging = true;
+          cheatMenu.dragOffsetX = pt.x - cheatMenu.x;
+          cheatMenu.dragOffsetY = pt.y - cheatMenu.y;
+          return;
+        }
+        if (handleCheatMenuClick(pt.x, pt.y)) {
+          return;
+        }
+      }
+
+      if (gameState === 'START') {
+        handleStartScreenClick(pt.x, pt.y);
+        return;
+      }
+
+      if (gameState === 'PLAYING' && !cheats.maze3D) {
+        if (cheats.waterSim) {
+          isPouringWater = true;
+          spawnWaterAt(pointerWorldX, pointerWorldY, 6);
+          return;
+        }
+
+        if (cheats.spawnTool !== 'NONE') {
+          spawnEnemyAt(pointerWorldX - 7, pointerWorldY - 6, cheats.spawnTool);
+          return;
+        }
+
+        if (cheats.dragEntity) {
+          tryStartEntityDrag(pointerWorldX, pointerWorldY);
+        }
+      }
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      if (!cheats.menuOpen || cheats.collapsed) return;
+      const pt = getCanvasCoords(e);
+      const curH = getCheatMenuCurrentHeight();
+      const menuRect = { x: cheatMenu.x, y: cheatMenu.y, w: cheatMenu.w, h: curH };
+      if (!isPointInRect(pt.x, pt.y, menuRect)) return;
+
+      e.preventDefault();
+      const rows = getCheatMenuRows();
+      const visibleCount = 7;
+      const maxScroll = Math.max(0, rows.length - visibleCount);
+      const step = e.deltaY > 0 ? 1 : -1;
+      cheats.scrollOffset = Math.max(0, Math.min(maxScroll, cheats.scrollOffset + step));
+    }, { passive: false });
+
+    window.addEventListener('mousemove', (e) => {
+      const pt = getCanvasCoords(e);
+      pointerWorldX = pt.x + cameraX;
+      pointerWorldY = pt.y;
+
+      if (cheatMenu.dragging) {
+        const curH = getCheatMenuCurrentHeight();
+        cheatMenu.x = Math.max(0, Math.min(GAME_WIDTH - cheatMenu.w, Math.round(pt.x - cheatMenu.dragOffsetX)));
+        cheatMenu.y = Math.max(0, Math.min(GAME_HEIGHT - curH, Math.round(pt.y - cheatMenu.dragOffsetY)));
+        return;
+      }
+
+      if (draggedEntity && !cheats.maze3D) {
+        const wx = pt.x + cameraX - draggedEntity.offsetX;
+        const wy = pt.y - draggedEntity.offsetY;
+        draggedEntity.ref.x = Math.max(TILE_SIZE, Math.min(nightmare.generatedCols * TILE_SIZE - TILE_SIZE, wx));
+        draggedEntity.ref.y = Math.max(TILE_SIZE, Math.min(GAME_HEIGHT - TILE_SIZE * 2, wy));
+        if (draggedEntity.type === 'enemy') {
+          draggedEntity.ref.vx = 0;
+          draggedEntity.ref.vy = 0;
+          draggedEntity.ref.startX = draggedEntity.ref.x - 28;
+          draggedEntity.ref.endX = draggedEntity.ref.x + 44;
+        }
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      cheatMenu.dragging = false;
+      draggedEntity = null;
+      isPouringWater = false;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        e.preventDefault();
+      }
+
+      if (gameState === 'START' && settingsOpen && codeFocused) {
+        if (e.code === 'Backspace') {
+          codeInput = codeInput.slice(0, -1);
+          codeStatus = '';
+          return;
+        }
+        if (e.code === 'Enter') {
+          codeFocused = false;
+          submitSecretCode();
+          return;
+        }
+        if (e.code === 'Escape') {
+          settingsOpen = false;
+          codeFocused = false;
+          return;
+        }
+        if (e.key && e.key.length === 1 && /^[0-9a-zA-Z]$/.test(e.key) && codeInput.length < 10) {
+          codeInput += e.key;
+          codeStatus = '';
+          return;
+        }
+      }
+
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+      if (e.code === 'KeyQ') keys.turnLeft = true;
+      if (e.code === 'KeyE') keys.turnRight = true;
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') {
+        keys.up = true;
+        if (gameState === 'START' && !settingsOpen && e.code !== 'Space') {
+          startGame();
+        }
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        keys.down = true;
+        if (gameState === 'START' && e.code === 'KeyS') {
+          settingsOpen = !settingsOpen;
+          codeFocused = settingsOpen;
+        }
+      }
+      if (e.code === 'KeyR') {
+        if (cheats.maze3D) {
+          generateMaze(mazeState.size);
+        } else {
+          resetGame();
+        }
+      }
+      if (e.code === 'Backquote' && cheats.unlocked) {
+        cheats.menuOpen = !cheats.menuOpen;
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+      if (e.code === 'KeyQ') keys.turnLeft = false;
+      if (e.code === 'KeyE') keys.turnRight = false;
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') keys.up = false;
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') keys.down = false;
+    });
+
+    const PALETTE = {
+      'K': '#111119',
+      'R': '#e63946',
+      'M': '#9e2a2b',
+      'W': '#ffffff',
+      'S': '#f4a261',
+      'H': '#d9823b',
+      'N': '#582f0e',
+      'B': '#274c77',
+      'U': '#6096ba',
+      'Y': '#ffd166',
+      'O': '#e09f3e',
+      'T': '#6f4518',
+      'G': '#2a9d8f',
+      'L': '#9ef01a',
+      'D': '#1b4332',
+      'C': '#4cc9f0',
+      'V': '#3a86ff',
+      'P': '#adb5bd',
+      'E': '#495057',
+      'Z': '#2b9348',
+      'A': '#55a630',
+      'Q': '#ffe66d',
+      'F': '#f7b801',
+      'I': '#f18701',
+      'X': '#d62828',
+      'J': '#8b1e24',
+      'J2': '#ff9ebb',
+      'ZB': '#6c9a8b',
+      'ZD': '#3d5a52',
+      'ZL': '#a3c4b5',
+      'ZR': '#b56576'
+    };
+
+    const PLAYER_IDLE = [
+      "......KKKKKKKK......",
+      ".....KRRRRRRRRK.....",
+      "....KRRRRWWRRRRK....",
+      "...KRRRRRWWMRRRRK...",
+      "..KMMMMMMMMMMMMMMK..",
+      "...KKKKKKKKKKKKKK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "...KSSSSSSSSSSSSK...",
+      "....KSHHHHHHHHSK....",
+      "...KRRRBBBBBBBRRRK..",
+      "..KRRRRBUBBBUBRRRRK.",
+      ".KSSRRRBBBBBBBRRRSSK",
+      ".KSHK..KYYYYYYK..KHS",
+      "..KK...KBBBBBBK...KK",
+      "......KBBBK.KBBBK...",
+      ".....KTTTTK.KTTTTK..",
+      "....KKKKKK...KKKKKK."
+    ];
+
+    const PLAYER_WALK = [
+      "......KKKKKKKK......",
+      ".....KRRRRRRRRK.....",
+      "....KRRRRWWRRRRK....",
+      "...KRRRRRWWMRRRRK...",
+      "..KMMMMMMMMMMMMMMK..",
+      "...KKKKKKKKKKKKKK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "...KSSSSSSSSSSSSK...",
+      "....KSHHHHHHHHSK....",
+      "...KRRRBBBBBBBRRRK..",
+      "..KRRRRBUBBBUBRRRRK.",
+      "KSS.RRRBBBBBBBRRR.SS",
+      "KSH.K..KYYYYYYK..K.H",
+      ".KK....KBBBBBBK...KK",
+      ".....KBBBBK.KBBBBK..",
+      "....KTTTTK...KTTTTK.",
+      "...KKKKKK.....KKKKKK"
+    ];
+
+    const PLAYER_JUMP = [
+      "......KKKKKKKK......",
+      ".....KRRRRRRRRK.....",
+      "....KRRRRWWRRRRK....",
+      "...KRRRRRWWMRRRRK...",
+      "..KMMMMMMMMMMMMMMK..",
+      "...KKKKKKKKKKKKKK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      ".KSSKSSKSSSSKSSKSSK.",
+      ".KSHKSSSSSSSSSSKHSK.",
+      "..KK.KSHHHHHHSK.KK..",
+      "....KRRBBBBBBBRRK...",
+      "...KRRRBUBBBUBRRRK..",
+      "....KRRBBBBBBBRRK...",
+      ".....KKYYYYYYKK.....",
+      "....KBBBBKKBBBBK....",
+      "...KTTTTK..KTTTTK...",
+      "..KKKKKK....KKKKKK..",
+      "...................."
+    ];
+
+    const GREEN_BOY_IDLE = [
+      "......KKKKKKKK......",
+      ".....KQQQQQQQQK.....",
+      "....KQQQFFFFQQQK....",
+      "...KQQQFWWWWFQQQK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "...KSSSSSSSSSSSSK...",
+      "....KSHHHHHHHHSK....",
+      "...KZZZZAAAAAZZZZK..",
+      "..KZZZZAZZZZZAZZZZK.",
+      ".KSSZZZAAAAAAAZZZSSK",
+      ".KSHK..KYYYYYYK..KHS",
+      "..KK...KZZZZZZK...KK",
+      "......KZZZK.KZZZK...",
+      ".....KTTTTK.KTTTTK..",
+      "....KKKKKK...KKKKKK.",
+      "...................."
+    ];
+
+    const GREEN_BOY_WALK = [
+      "......KKKKKKKK......",
+      ".....KQQQQQQQQK.....",
+      "....KQQQFFFFQQQK....",
+      "...KQQQFWWWWFQQQK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      "...KSSSSSSSSSSSSK...",
+      "....KSHHHHHHHHSK....",
+      "...KZZZZAAAAAZZZZK..",
+      "..KZZZZAZZZZZAZZZZK.",
+      "KSS.ZZZAAAAAAAZZZ.SS",
+      "KSH.K..KYYYYYYK..K.H",
+      ".KK....KZZZZZZK...KK",
+      ".....KZZZZK.KZZZZK..",
+      "....KTTTTK...KTTTTK.",
+      "...KKKKKK.....KKKKKK",
+      "...................."
+    ];
+
+    const GREEN_BOY_JUMP = [
+      "......KKKKKKKK......",
+      ".....KQQQQQQQQK.....",
+      "....KQQQFFFFQQQK....",
+      "...KQQQFWWWWFQQQK...",
+      "...KNNNSSSSSSNNNK...",
+      "..KNNKSSSSSSSSKNNK..",
+      "..KNKSSKSSSSKSSKNK..",
+      ".KSSKSSKSSSSKSSKSSK.",
+      ".KSHKSSSSSSSSSSKHSK.",
+      "..KK.KSHHHHHHSK.KK..",
+      "...KZZZZAAAAAZZZZK..",
+      "..KZZZZAZZZZZAZZZZK.",
+      "....KZZAAAAAAZZK....",
+      ".....KKYYYYYYKK.....",
+      "....KZZZZKKZZZZK....",
+      "...KTTTTK..KTTTTK...",
+      "..KKKKKK....KKKKKK..",
+      "...................."
+    ];
+
+    const REF_CAT_SIT_1 = [
+      "....KK.......KK.....",
+      "...KXXK.....KXXK....",
+      "...KXXKK...KKXXK....",
+      "..KXXJXXXXXXXJXXK...",
+      ".KKXXXXXXXXXXXXXKK..",
+      "KKKXXXXXXXXXXXXXXXKK",
+      ".KXXXXXXXXXXXXXXXXXK",
+      "KKJ2XXKXXXXXXXKXXJ2KK",
+      "KXXXXXXXXXKXKXXXXXXXK",
+      "KXXXXXXXXKKKKXXXXXXXK",
+      "KXXXXXXXXXXXXXXXXXXXK",
+      "KXXXXJXXXXXXXXXJXXXXK",
+      "KJXXXXXXXXXXXXXXXXXXK",
+      "KXXKXXXXXKKXXXXXKXXXK",
+      "KXXKXXXXXKKXXXXXKXXJK",
+      "KXXKXXXXXKKXXXXXKXXKK",
+      "KXXKXXXXXKKXXXXXKXXKK",
+      ".KKK.....KKKK....KKK."
+    ];
+
+    const REF_CAT_SIT_2 = [
+      "....KK.......KK.....",
+      "...KXXK.....KXXK....",
+      "...KXXKK...KKXXK....",
+      "..KXXJXXXXXXXJXXK...",
+      ".KKXXXXXXXXXXXXXKK..",
+      "KKKXXXXXXXXXXXXXXXKK",
+      ".KXXXXXXXXXXXXXXXXXK",
+      "KKJ2XXKXXXXXXXKXXJ2KK",
+      "KXXXXXXXXXKXKXXXXXXXK",
+      "KXXXXXXXXKKKKXXXXXXXK",
+      "KXXXXXXXXXXXXXXXXXXXK",
+      "KXXXXJXXXXXXXXXJXXXXK",
+      "KJXXXXXXXXXXXXXXXXXXK",
+      "KXXKXXXXXKKXXXXXKXXXK",
+      "KXXKXXXXXKKXXXXXKXXKK",
+      "KXXKXXXXXKKXXXXXKXXJK",
+      "KXXKXXXXXKKXXXXXKXXKK",
+      ".KKK.....KKKK....KKK."
+    ];
+
+    const REF_CAT_LICK = [
+      "....KK.......KK.....",
+      "...KXXK.....KXXK....",
+      "...KXXKK...KKXXK....",
+      "..KXXJXXXXXXXJXXK...",
+      ".KKXXXXXXXXXXXXXKK..",
+      "KKKXXXXXXXXXXXXXXXKK",
+      ".KXXXXXXXXXXXXXXXXXK",
+      "KKJ2XXKXXXXXXXKXXJ2KK",
+      "KXXXXXXXXXKXKXXXXXXXK",
+      "KXXXXXXXXKKKKXXXXXXXK",
+      "KXXXXXXXXKXKXXXXXXXXK",
+      "KXXXXJXXXXKXXXXJXXXXK",
+      "KJXXXXXXXXXXXXXXXXXXK",
+      "KXXKXXXXXXXXXXXXKXXXK",
+      "KXXKXXXXXXXXXXXXKXXJK",
+      "KXXKXXXXXXXXXXXXKXXKK",
+      "KXXKXXXXXXXXXXXXKXXKK",
+      ".KKK.............KKK."
+    ];
+
+    const REF_CAT_MOVE_1 = [
+      "....KK.......KK.....",
+      "...KXXK.....KXXK....",
+      "...KXXKK...KKXXK....",
+      "..KXXJXXXXXXXJXXK...",
+      ".KKXXXXXXXXXXXXXKK..",
+      "KKKXXXXXXXXXXXXXXXKK",
+      ".KXXXXXXXXXXXXXXXXXK",
+      "KKJ2XXKXXXXXXXKXXJ2KK",
+      "KXXXXXXXXXKXKXXXXXXXK",
+      "KXXXXXXXXKKKKXXXXXXXK",
+      "KXXXXXXXXXXXXXXXXXXXK",
+      "KXXXXJXXXXXXXXXJXXXXK",
+      "KJXXXXXXXXXXXXXXXXXXK",
+      "KXXKXXXXXKKXXXXXKXXXK",
+      "XXK......KK.....KXXJK",
+      ".KK......KK......KKK.",
+      ".........KK..........",
+      "....................."
+    ];
+
+    const REF_CAT_MOVE_2 = [
+      "....KK.......KK.....",
+      "...KXXK.....KXXK....",
+      "...KXXKK...KKXXK....",
+      "..KXXJXXXXXXXJXXK...",
+      ".KKXXXXXXXXXXXXXKK..",
+      "KKKXXXXXXXXXXXXXXXKK",
+      ".KXXXXXXXXXXXXXXXXXK",
+      "KKJ2XXKXXXXXXXKXXJ2KK",
+      "KXXXXXXXXXKXKXXXXXXXK",
+      "KXXXXXXXXKKKKXXXXXXXK",
+      "KXXXXXXXXXXXXXXXXXXXK",
+      "KXXXXJXXXXXXXXXJXXXXK",
+      "KJXXXXXXXXXXXXXXXXXXK",
+      "KXXKXXXXXKKXXXXXKXXXK",
+      "..KXXK...KK....KXXJK.",
+      "...KK....KK.....KKK..",
+      ".........KK..........",
+      "....................."
+    ];
+
+    const SLIME_FRAME_1 = [
+      "......KKKKKK......",
+      "....KKGGGGGGKK....",
+      "...KGGLLGGGGGGK...",
+      "..KGLLWWGGGGGGGK..",
+      ".KGLLWGGGGGGGGGGK.",
+      ".KGLGGGGGGGGGGGGK.",
+      "KGGGGKGGGGGGKGGGGK",
+      "KGGGGKGGGGGGKGGGGK",
+      "KGGGGGGGGGGGGGGGGK",
+      "KDGGGGGGGGGGGGGGDK",
+      "KDDGGGGGGGGGGGGDDK",
+      ".KDDDGGGGGGGGDDDK.",
+      "..KKDDDDDDDDDDKK..",
+      "....KKKKKKKKKK...."
+    ];
+
+    const SLIME_FRAME_2 = [
+      "..................",
+      "..................",
+      ".....KKKKKKKK.....",
+      "...KKGGGGGGGGKK...",
+      "..KGGLLGGGGGGGGK..",
+      ".KGLLWWGGGGGGGGGK.",
+      ".KGLGGGGGGGGGGGGK.",
+      "KGGGGGGGGGGGGGGGGK",
+      "KGGGGKGGGGGGKGGGGK",
+      "KGGGGKGGGGGGKGGGGK",
+      "KDGGGGGGGGGGGGGGDK",
+      "KDDDGGGGGGGGGGDDDK",
+      ".KKDDDDDDDDDDDDKK.",
+      "...KKKKKKKKKKKK..."
+    ];
+
+    const ZOMBIE_FRAME_1 = [
+      ".....KKKKKKKK.....",
+      "....KZZLZZZZK.....",
+      "...KZZZZZZZZZK....",
+      "...KZKRZZZZRKZ....",
+      "...KZZZZZZZZZK....",
+      "....KZZRZRZZK.....",
+      "....KKKKKKKKK.....",
+      "..KKZBBZBBZBZKK...",
+      ".KZZKBBBBBBBKZZK..",
+      ".KZZKBBBBBBBKZZK..",
+      "..KK.KBBBBBBK.KK..",
+      ".....KBBBKBBBK....",
+      "....KDDDK.KDDDK...",
+      "....KKKK...KKKK..."
+    ];
+
+    const ZOMBIE_FRAME_2 = [
+      "..................",
+      ".....KKKKKKKK.....",
+      "....KZZLZZZZK.....",
+      "...KZZZZZZZZZK....",
+      "...KZKRZZZZRKZ....",
+      "...KZZZZZZZZZK....",
+      "....KZZRZRZZK.....",
+      "....KKKKKKKKK.....",
+      "..KKZBBZBBZBZKK...",
+      ".KZZKBBBBBBBKZZK..",
+      ".KZZKBBBBBBBKZZK..",
+      "..KK.KBBBBBBK.KK..",
+      "....KDDDK..KDDDK..",
+      "....KKKK....KKKK.."
+    ];
+
+    const GEM_SPRITE = [
+      "......KK......",
+      ".....KCCK.....",
+      "....KCWWCK....",
+      "...KCWWWWCK...",
+      "..KCWWCCCCVK..",
+      ".KCWWCCCCCCVK.",
+      "KCWWCCCCCCCCVK",
+      "KCCCCCCCCCCVVK",
+      ".KCCCCCCCCVVK.",
+      "..KCCCCCCVVK..",
+      "...KCCCCVVK...",
+      "....KCCVVK....",
+      ".....KVVK.....",
+      "......KK......"
+    ];
+
+    const FLAG_SPRITE = [
+      ".KYYK...........",
+      "KYYYYK..........",
+      ".KPPKKKKKKKKKK..",
+      ".KPPKYYWWYYWWK..",
+      ".KPPKYYWWYYWWK..",
+      ".KPPKWWYYWWYYK..",
+      ".KPPKWWYYWWYYK..",
+      ".KPPKYYOOYYOOK..",
+      ".KPPKKKKKKKKKK..",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      ".KPPEK..........",
+      "KPPPPPK.........",
+      "KPEEEEK.........",
+      "KKKKKKK........."
+    ];
+
+    const SPIKE_SPRITE = [
+      "...KK......KK...",
+      "..KWWK....KWWK..",
+      "..KWPK....KWPK..",
+      ".KWWPPK..KWWPPK.",
+      ".KWPPPK..KWPPPK.",
+      "KWWPPPEKKWWPPPEK",
+      "KWPPPPEKKWPPPPEK",
+      "KWPPPPEKKWPPPPEK",
+      "KPPPPPEKKPPPPPEK",
+      "KEEEEEEKKEEEEEEK",
+      "KKKKKKKKKKKKKKKK",
+      "KKKKKKKKKKKKKKKK"
+    ];
+
+    function drawPixelMatrix(matrix, x, y, pixelSize = 1, flipX = false, tintHex = null) {
+      const h = matrix.length;
+      const w = matrix[0].length;
+      for (let row = 0; row < h; row++) {
+        for (let col = 0; col < w; col++) {
+          const char = matrix[row][col];
+          if (char !== '.' && PALETTE[char]) {
+            if (tintHex && char !== 'K' && char !== 'W') {
+              ctx.fillStyle = tintHex;
+            } else {
+              ctx.fillStyle = PALETTE[char];
+            }
+            const drawCol = flipX ? (w - 1 - col) : col;
+            ctx.fillRect(
+              Math.round(x + drawCol * pixelSize),
+              Math.round(y + row * pixelSize),
+              pixelSize,
+              pixelSize
+            );
+          }
+        }
+      }
+    }
+
+    const LEVELS = [
+      [
+        "########################",
+        "#......................#",
+        "#...................F..#",
+        "#................#######",
+        "#........C.............#",
+        "#......#####.....C.....#",
+        "#..............#####...#",
+        "#...C..................#",
+        "#.#####.......E........#",
+        "#..........########....#",
+        "#..P...................#",
+        "########################",
+        "########################"
+      ],
+      [
+        "########################",
+        "#......................#",
+        "#..F...................#",
+        "#####..................#",
+        "#........C.............#",
+        "#......#####....C......#",
+        "#..............####....#",
+        "#......................#",
+        "#.........E........C...#",
+        "#.......#####....#####.#",
+        "#..P.......SSS.........#",
+        "########################",
+        "########################"
+      ],
+      [
+        "########################",
+        "#......................#",
+        "#......................#",
+        "#..................C..F#",
+        "#.................######",
+        "#............#####.....#",
+        "#......C...............#",
+        "#....#####.............#",
+        "#..............E.......#",
+        "#............#####.....#",
+        "#..P...S..........S....#",
+        "########################",
+        "########################"
+      ]
+    ];
+
+    let player = {
+      x: 32,
+      y: 140,
+      w: 12,
+      h: 15,
+      vx: 0,
+      vy: 0,
+      grounded: false,
+      facingLeft: false,
+      invulnTimer: 0
+    };
+
+    let tiles = [];
+    let gems = [];
+    let enemies = [];
+    let spikes = [];
+    let goal = { x: 0, y: 0, w: 12, h: 16 };
+    let particles = [];
+    let fireflies = [];
+    let startEmbers = [];
+
+    for (let i = 0; i < 16; i++) {
+      fireflies.push({
+        x: Math.random() * GAME_WIDTH,
+        y: 20 + Math.random() * (GAME_HEIGHT - 40),
+        speedX: (Math.random() - 0.5) * 0.25,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+
+    for (let i = 0; i < 45; i++) {
+      startEmbers.push({
+        x: Math.random() * GAME_WIDTH,
+        y: GAME_HEIGHT - Math.random() * 80,
+        vy: 0.25 + Math.random() * 0.45,
+        swayOffset: Math.random() * Math.PI * 2,
+        size: Math.random() > 0.7 ? 2 : 1,
+        color: ['#ffffff', '#ffd166', '#f77f00', '#e63946'][i % 4]
+      });
+    }
+
+    function addTileAt(c, r, mapRef) {
+      const wx = c * TILE_SIZE;
+      const wy = r * TILE_SIZE;
+      const topOpen = r > 0 && (!mapRef || mapRef[r - 1][c] !== '#');
+      const botOpen = r < 12 && (!mapRef || mapRef[r + 1][c] !== '#');
+      tiles.push({
+        x: wx,
+        y: wy,
+        w: TILE_SIZE,
+        h: TILE_SIZE,
+        col: c,
+        row: r,
+        isTop: topOpen,
+        isBottom: botOpen,
+        hasFlower: topOpen && ((c * 7 + r) % 3 === 0),
+        flowerColor: (c % 2 === 0) ? '#ffd166' : '#ff6b6b',
+        crumbleTimer: 0,
+        crumbled: false
+      });
+    }
+
+    function loadLevel(index) {
+      tiles = [];
+      gems = [];
+      enemies = [];
+      spikes = [];
+      particles = [];
+      waterDrops = [];
+      cameraX = 0;
+      draggedEntity = null;
+      isPouringWater = false;
+      nightmare.generatedCols = 24;
+      nightmare.distanceMiles = 0;
+      nightmare.monsterBanished = false;
+      nightmare.armReach = 0;
+      nightmare.caughtByArm = false;
+
+      const map = LEVELS[index];
+      for (let r = 0; r < map.length; r++) {
+        for (let c = 0; c < map[r].length; c++) {
+          const ch = map[r][c];
+          const wx = c * TILE_SIZE;
+          const wy = r * TILE_SIZE;
+
+          if (ch === '#') {
+            addTileAt(c, r, map);
+          } else if (ch === 'P') {
+            player.x = wx + 2;
+            player.y = wy + 1;
+            player.vx = 0;
+            player.vy = 0;
+            player.grounded = false;
+          } else if (ch === 'C') {
+            gems.push({ x: wx + 1, y: wy + 1, w: 14, h: 14, collected: false, bobOffset: c });
+          } else if (ch === 'E') {
+            enemies.push({
+              x: wx,
+              y: wy + 4,
+              w: 14,
+              h: 11,
+              vx: 0.4,
+              vy: 0,
+              grounded: false,
+              kind: 'JELLY',
+              jumpCooldown: 30,
+              startX: wx - 24,
+              endX: wx + 40
+            });
+          } else if (ch === 'S') {
+            spikes.push({ x: wx, y: wy + 4, w: 16, h: 12 });
+          } else if (ch === 'F') {
+            goal = { x: wx, y: wy - 4, w: 14, h: 20 };
+          }
+        }
+      }
+
+      nightmare.monsterX = player.x - 95;
+      nightmare.monsterY = player.y - 4;
+    }
+
+    function extendNightmareMapToRight() {
+      const targetCol = Math.floor((player.x + GAME_WIDTH * 1.4) / TILE_SIZE);
+      while (nightmare.generatedCols <= targetCol) {
+        const c = nightmare.generatedCols;
+        addTileAt(c, 11, null);
+        addTileAt(c, 12, null);
+
+        const pattern = c % 9;
+        if (pattern === 3) {
+          addTileAt(c, 8, null);
+          addTileAt(c + 1, 8, null);
+          addTileAt(c + 2, 8, null);
+          gems.push({ x: c * TILE_SIZE + 1, y: 7 * TILE_SIZE + 1, w: 14, h: 14, collected: false, bobOffset: c });
+        } else if (pattern === 6) {
+          addTileAt(c, 6, null);
+          addTileAt(c + 1, 6, null);
+          addTileAt(c + 2, 6, null);
+          enemies.push({
+            x: c * TILE_SIZE,
+            y: 10 * TILE_SIZE + 4,
+            w: 14,
+            h: 11,
+            vx: -0.45,
+            vy: 0,
+            grounded: false,
+            kind: 'JELLY',
+            jumpCooldown: 30,
+            startX: (c - 3) * TILE_SIZE,
+            endX: (c + 3) * TILE_SIZE
+          });
+        }
+
+        goal.x = (c + 2) * TILE_SIZE;
+        goal.y = 10 * TILE_SIZE - 4;
+        nightmare.generatedCols++;
+      }
+    }
+
+    function spawnParticles(x, y, colors, count = 10) {
+      if (!settings.particlesEnabled) return;
+      const colorList = Array.isArray(colors) ? colors : [colors];
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: x,
+          y: y,
+          vx: (Math.random() - 0.5) * 2.1,
+          vy: (Math.random() - 1.1) * 2.0,
+          life: 28 + Math.random() * 14,
+          size: Math.random() > 0.5 ? 2 : 1,
+          color: colorList[i % colorList.length]
+        });
+      }
+    }
+
+    function startGame() {
+      settingsOpen = false;
+      codeFocused = false;
+      currentLevelIndex = 0;
+      score = 0;
+      lives = 3;
+      cheats.idleTimer = 0;
+      cheats.lickCycleTimer = 0;
+      cheats.lickAnimFrames = 0;
+      cheats.rainbowTouchTimer = 0;
+      if (cheats.nightmareMode) {
+        activateNightmareMode();
+      } else {
+        deactivateNightmareMode();
+      }
+      gameState = 'PLAYING';
+      loadLevel(currentLevelIndex);
+      if (cheats.maze3D) {
+        generateMaze(13);
+      }
+      if (cheats.nightmareMode) {
+        activateNightmareMode();
+      }
+    }
+
+    function resetGame() {
+      startGame();
+    }
+
+    function checkAABB(a, b) {
+      return (
+        a.x < b.x + b.w &&
+        a.x + a.w > b.x &&
+        a.y < b.y + b.h &&
+        a.y + a.h > b.y
+      );
+    }
+
+    function damagePlayer() {
+      if (player.invulnTimer > 0) return;
+      if (cheats.godMode || cheats.characterMode === 'GOD_CAT') return;
+      lives--;
+      spawnParticles(player.x + 6, player.y + 8, ['#e63946', '#ffd166', '#ffffff'], 16);
+      if (lives <= 0) {
+        gameState = 'GAMEOVER';
+      } else {
+        player.invulnTimer = 90;
+        loadLevel(currentLevelIndex);
+        if (cheats.nightmareMode) {
+          activateNightmareMode();
+        }
+      }
+    }
+
+    function getPhysicsParams() {
+      let accel = BASE_ACCEL;
+      let maxSpeed = BASE_MAX_SPEED;
+      let jumpForce = BASE_JUMP_FORCE;
+      let gravity = BASE_GRAVITY;
+      let maxFall = MAX_FALL_SPEED;
+
+      if (cheats.superSpeed) {
+        accel *= 2.1;
+        maxSpeed *= 2.15;
+      } else if (cheats.superSlow) {
+        accel *= 0.45;
+        maxSpeed *= 0.45;
+      }
+
+      if (cheats.superJump) {
+        jumpForce *= 1.55;
+      } else if (cheats.smallJump) {
+        jumpForce *= 0.58;
+      }
+
+      if (cheats.fly) {
+        gravity = 0;
+        maxFall = 2.2;
+      }
+
+      return { accel, maxSpeed, jumpForce, gravity, maxFall };
+    }
+
+    function isMazeWall(gx, gy) {
+      const n = mazeState.size;
+      if (gx < 0 || gy < 0 || gx >= n || gy >= n) return true;
+      const cell = mazeState.grid[gy][gx];
+      return cell === 1 || cell === 2;
+    }
+
+    function updateMaze3D() {
+      if (mazeState.transitionFlash > 0) {
+        mazeState.transitionFlash--;
+      }
+
+      const turnSpeed = cheats.superSpeed ? 0.085 : 0.052;
+      const moveSpeed = cheats.superSpeed ? 0.11 : (cheats.superSlow ? 0.032 : 0.062);
+
+      if (keys.turnLeft) mazeState.angle -= turnSpeed;
+      if (keys.turnRight) mazeState.angle += turnSpeed;
+
+      const cosA = Math.cos(mazeState.angle);
+      const sinA = Math.sin(mazeState.angle);
+      const rightX = -sinA;
+      const rightY = cosA;
+
+      let stepX = 0;
+      let stepY = 0;
+
+      if (keys.up) {
+        stepX += cosA * moveSpeed;
+        stepY += sinA * moveSpeed;
+      }
+      if (keys.down) {
+        stepX -= cosA * moveSpeed;
+        stepY -= sinA * moveSpeed;
+      }
+      if (keys.left) {
+        stepX -= rightX * moveSpeed * 0.85;
+        stepY -= rightY * moveSpeed * 0.85;
+      }
+      if (keys.right) {
+        stepX += rightX * moveSpeed * 0.85;
+        stepY += rightY * moveSpeed * 0.85;
+      }
+
+      const margin = 0.24;
+      const nextX = mazeState.playerX + stepX;
+      if (cheats.noclip) {
+        mazeState.playerX = Math.max(0.5, Math.min(mazeState.size - 0.5, nextX));
+      } else {
+        const checkX = stepX > 0 ? nextX + margin : nextX - margin;
+        if (!isMazeWall(Math.floor(checkX), Math.floor(mazeState.playerY))) {
+          mazeState.playerX = nextX;
+        }
+      }
+
+      const nextY = mazeState.playerY + stepY;
+      if (cheats.noclip) {
+        mazeState.playerY = Math.max(0.5, Math.min(mazeState.size - 0.5, nextY));
+      } else {
+        const checkY = stepY > 0 ? nextY + margin : nextY - margin;
+        if (!isMazeWall(Math.floor(mazeState.playerX), Math.floor(checkY))) {
+          mazeState.playerY = nextY;
+        }
+      }
+
+      const goalCellX = Math.floor(mazeState.playerX);
+      const goalCellY = Math.floor(mazeState.playerY);
+      if (mazeState.grid[goalCellY] && mazeState.grid[goalCellY][goalCellX] === 3) {
+        mazeState.mazesCleared++;
+        score += 350;
+        generateMaze(Math.min(19, 13 + mazeState.mazesCleared * 2));
+      }
+    }
+
+    function updateGodCatIdle() {
+      if (cheats.characterMode !== 'GOD_CAT') {
+        cheats.idleTimer = 0;
+        cheats.lickCycleTimer = 0;
+        cheats.lickAnimFrames = 0;
+        return;
+      }
+
+      const isMoving = keys.left || keys.right || keys.up || keys.down || Math.abs(player.vx) > 0.12 || !player.grounded;
+      if (isMoving) {
+        cheats.idleTimer = 0;
+        cheats.lickCycleTimer = 0;
+        cheats.lickAnimFrames = 0;
+        return;
+      }
+
+      cheats.idleTimer++;
+      cheats.lickCycleTimer++;
+
+      if (cheats.lickCycleTimer >= 420) {
+        cheats.lickCycleTimer = 0;
+        cheats.lickAnimFrames = 48;
+        spawnParticles(player.x + 8, player.y + 4, ['#ffd166', '#4cc9f0', '#ffffff'], 6);
+      }
+
+      if (cheats.lickAnimFrames > 0) {
+        cheats.lickAnimFrames--;
+      }
+    }
+
+    function updateNightmare() {
+      if (!cheats.nightmareMode) {
+        nightmare.active = false;
+        return;
+      }
+
+      if (!nightmare.active) {
+        activateNightmareMode();
+      }
+
+      if (nightmare.shakeFrames > 0) {
+        nightmare.shakeFrames--;
+      }
+
+      extendNightmareMapToRight();
+
+      if (player.vx > 0) {
+        nightmare.distanceMiles += player.vx * 0.0022;
+      }
+
+      if (!nightmare.monsterBanished && nightmare.distanceMiles >= nightmare.targetMiles) {
+        nightmare.distanceMiles = nightmare.targetMiles;
+        nightmare.monsterBanished = true;
+        spawnParticles(nightmare.monsterX + 16, nightmare.monsterY + 12, ['#ffd166', '#ffffff', '#e63946'], 24);
+      }
+
+      for (const t of tiles) {
+        if (t.crumbled) continue;
+        const playerOnTop =
+          player.grounded &&
+          player.x + player.w > t.x + 1 &&
+          player.x < t.x + t.w - 1 &&
+          Math.abs((player.y + player.h) - t.y) <= 2;
+
+        if (playerOnTop && t.crumbleTimer === 0) {
+          t.crumbleTimer = 28;
+        }
+
+        if (t.crumbleTimer > 0) {
+          t.crumbleTimer--;
+          if (frameCount % 4 === 0) {
+            spawnParticles(t.x + Math.random() * t.w, t.y + t.h, ['#6c757d', '#495057', '#adb5bd'], 2);
+          }
+          if (t.crumbleTimer === 0) {
+            t.crumbled = true;
+            spawnParticles(t.x + 8, t.y + 8, ['#6c757d', '#495057', '#adb5bd', '#3d405b'], 12);
+          }
+        }
+      }
+
+      if (!nightmare.monsterBanished) {
+        const chaseSpeed = 1.18;
+        nightmare.monsterX += chaseSpeed;
+        nightmare.monsterY += (player.y - 6 - nightmare.monsterY) * 0.04;
+
+        const distToPlayer = Math.hypot(player.x - nightmare.monsterX, player.y - nightmare.monsterY);
+
+        if (cheats.fly && !nightmare.caughtByArm) {
+          nightmare.armReach = Math.min(260, nightmare.armReach + 12);
+          if (nightmare.monsterX + nightmare.armReach >= player.x - 4) {
+            nightmare.caughtByArm = true;
+            nightmare.armReach = Math.max(24, player.x - nightmare.monsterX);
+          }
+        } else if (!cheats.fly && !nightmare.caughtByArm) {
+          nightmare.armReach = Math.max(0, nightmare.armReach - 6);
+        }
+
+        if (nightmare.caughtByArm) {
+          player.x = nightmare.monsterX + nightmare.armReach;
+          player.y = nightmare.monsterY + 4;
+          if (!cheats.godMode && cheats.characterMode !== 'GOD_CAT') {
+            lives = 0;
+            gameState = 'GAMEOVER';
+            return;
+          }
+        }
+
+        if (distToPlayer < 14 && !cheats.godMode && cheats.characterMode !== 'GOD_CAT') {
+          damagePlayer();
+        }
+      }
+
+      const desiredCamX = Math.max(0, player.x - GAME_WIDTH * 0.35);
+      cameraX += (desiredCamX - cameraX) * 0.14;
+    }
+
+    function isPointInSolidTile(wx, wy) {
+      for (const t of tiles) {
+        if (t.crumbled) continue;
+        if (wx >= t.x && wx < t.x + t.w && wy >= t.y && wy < t.y + t.h) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function updateWaterSim() {
+      if (cheats.waterSim && isPouringWater && frameCount % 2 === 0) {
+        spawnWaterAt(pointerWorldX, pointerWorldY, 3);
+      }
+
+      if (!settings.particlesEnabled) {
+        waterDrops = [];
+        return;
+      }
+
+      for (let i = waterDrops.length - 1; i >= 0; i--) {
+        const d = waterDrops[i];
+        d.life--;
+        if (d.life <= 0 || d.y > GAME_HEIGHT + 12) {
+          waterDrops.splice(i, 1);
+          continue;
+        }
+
+        d.vy = Math.min(3.4, d.vy + 0.16);
+        const nextX = d.x + d.vx;
+        if (!isPointInSolidTile(nextX, d.y)) {
+          d.x = nextX;
+        } else {
+          d.vx = -d.vx * 0.55 + (Math.random() - 0.5) * 0.6;
+        }
+
+        const nextY = d.y + d.vy;
+        if (!isPointInSolidTile(d.x, nextY)) {
+          d.y = nextY;
+          d.settled = false;
+        } else {
+          d.y = Math.floor(nextY / TILE_SIZE) * TILE_SIZE - 1;
+          d.vy = 0;
+          d.settled = true;
+
+          const dir = (i % 2 === 0 ? 1 : -1) * (0.55 + Math.random() * 0.45);
+          const slideX = d.x + dir;
+          if (!isPointInSolidTile(slideX, d.y)) {
+            d.x = slideX;
+            d.vx = dir;
+          } else if (!isPointInSolidTile(d.x - dir, d.y)) {
+            d.x -= dir;
+            d.vx = -dir;
+          } else {
+            d.vx *= 0.4;
+          }
+        }
+      }
+    }
+
+    function update() {
+      frameCount++;
+
+      if (cheats.rainbowTouchTimer > 0) {
+        cheats.rainbowTouchTimer--;
+      }
+
+      const targetCollapse = cheats.collapsed ? 1 : 0;
+      cheats.collapseProgress += (targetCollapse - cheats.collapseProgress) * 0.22;
+      if (Math.abs(targetCollapse - cheats.collapseProgress) < 0.01) {
+        cheats.collapseProgress = targetCollapse;
+      }
+
+      if (gameState === 'START') {
+        if (settings.fireModeIndex !== 2) {
+          for (const em of startEmbers) {
+            em.y -= em.vy;
+            em.x += Math.sin(frameCount * 0.04 + em.swayOffset) * 0.25;
+            if (em.y < GAME_HEIGHT - 120) {
+              em.y = GAME_HEIGHT - 8;
+              em.x = Math.random() * GAME_WIDTH;
+            }
+          }
+        }
+        return;
+      }
+
+      if (gameState !== 'PLAYING') return;
+
+      if (cheats.maze3D) {
+        updateMaze3D();
+        return;
+      }
+
+      for (const f of fireflies) {
+        f.x += f.speedX;
+        if (f.x < 0) f.x = GAME_WIDTH;
+        if (f.x > GAME_WIDTH) f.x = 0;
+      }
+
+      if (player.invulnTimer > 0) player.invulnTimer--;
+
+      const phys = getPhysicsParams();
+
+      if (keys.left) {
+        player.vx -= phys.accel;
+        player.facingLeft = true;
+      }
+      if (keys.right) {
+        player.vx += phys.accel;
+        player.facingLeft = false;
+      }
+
+      player.vx *= FRICTION;
+      if (Math.abs(player.vx) < 0.04) player.vx = 0;
+      if (player.vx > phys.maxSpeed) player.vx = phys.maxSpeed;
+      if (player.vx < -phys.maxSpeed) player.vx = -phys.maxSpeed;
+
+      if (cheats.fly) {
+        if (keys.up) {
+          player.vy = -1.7;
+        } else if (keys.down) {
+          player.vy = 1.7;
+        } else {
+          player.vy *= 0.75;
+          if (Math.abs(player.vy) < 0.05) player.vy = 0;
+        }
+        player.grounded = false;
+      } else {
+        if (keys.up && player.grounded) {
+          player.vy = phys.jumpForce;
+          player.grounded = false;
+          spawnParticles(player.x + 6, player.y + 15, ['#edf2f4', '#8d99ae'], 6);
+        }
+
+        player.vy += phys.gravity;
+        if (player.vy > phys.maxFall) player.vy = phys.maxFall;
+      }
+
+      const maxSteps = Math.max(1, Math.ceil(Math.max(Math.abs(player.vx), Math.abs(player.vy)) / 4));
+      const stepVx = player.vx / maxSteps;
+      const stepVy = player.vy / maxSteps;
+
+      for (let s = 0; s < maxSteps; s++) {
+        player.x += stepVx;
+        if (!cheats.noclip) {
+          for (const tile of tiles) {
+            if (tile.crumbled) continue;
+            if (checkAABB(player, tile)) {
+              if (stepVx > 0) {
+                player.x = tile.x - player.w;
+              } else if (stepVx < 0) {
+                player.x = tile.x + tile.w;
+              }
+              player.vx = 0;
+              break;
+            }
+          }
+        }
+
+        player.y += stepVy;
+        if (!cheats.noclip) {
+          player.grounded = false;
+          for (const tile of tiles) {
+            if (tile.crumbled) continue;
+            if (checkAABB(player, tile)) {
+              if (stepVy > 0) {
+                player.y = tile.y - player.h;
+                player.grounded = true;
+              } else if (stepVy < 0) {
+                player.y = tile.y + tile.h;
+              }
+              player.vy = 0;
+              break;
+            }
+          }
+        }
+      }
+
+      const rightBound = Math.max(GAME_WIDTH, nightmare.generatedCols * TILE_SIZE) - player.w;
+      player.x = Math.max(0, Math.min(rightBound, player.x));
+      if (player.y < 0) {
+        player.y = 0;
+        if (player.vy < 0) player.vy = 0;
+      }
+      if (player.y > GAME_HEIGHT + 16) {
+        if (cheats.nightmareMode) {
+          player.y = 8 * TILE_SIZE;
+          player.vy = 0;
+          if (!cheats.godMode && cheats.characterMode !== 'GOD_CAT') {
+            lives--;
+            if (lives <= 0) {
+              gameState = 'GAMEOVER';
+              return;
+            }
+          }
+        } else {
+          damagePlayer();
+          if (gameState === 'PLAYING') {
+            loadLevel(currentLevelIndex);
+          }
+        }
+      }
+
+      updateGodCatIdle();
+      updateNightmare();
+      updateWaterSim();
+
+      for (const gem of gems) {
+        if (!gem.collected && checkAABB(player, gem)) {
+          gem.collected = true;
+          score += 100;
+          spawnParticles(gem.x + 7, gem.y + 7, ['#4cc9f0', '#ffffff', '#3a86ff'], 12);
+        }
+      }
+
+      const isGodCat = cheats.characterMode === 'GOD_CAT';
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const enemy = enemies[i];
+        if (enemy.vy === undefined) enemy.vy = 0;
+        if (enemy.grounded === undefined) enemy.grounded = false;
+        if (enemy.jumpCooldown === undefined) enemy.jumpCooldown = 25;
+        if (enemy.jumpCooldown > 0) enemy.jumpCooldown--;
+
+        if (!draggedEntity || draggedEntity.ref !== enemy) {
+          const isRainbow = enemy.kind === 'RAINBOW';
+
+          if (isRainbow) {
+            const dxToPlayer = (player.x + player.w * 0.5) - (enemy.x + enemy.w * 0.5);
+            const dyToPlayer = player.y - enemy.y;
+            const chaseSpeed = 0.92;
+            if (Math.abs(dxToPlayer) > 2) {
+              enemy.vx = dxToPlayer > 0 ? chaseSpeed : -chaseSpeed;
+            } else {
+              enemy.vx = 0;
+            }
+
+            const obstacleAhead = tiles.some((t) => {
+              if (t.crumbled) return false;
+              const frontX = enemy.vx >= 0 ? enemy.x + enemy.w + 4 : enemy.x - 4;
+              return frontX >= t.x && frontX <= t.x + t.w &&
+                enemy.y + enemy.h > t.y + 2 && enemy.y < t.y + t.h;
+            });
+
+            if (enemy.grounded && enemy.jumpCooldown === 0 && (dyToPlayer < -10 || obstacleAhead)) {
+              enemy.vy = -4.6;
+              enemy.grounded = false;
+              enemy.jumpCooldown = 36;
+            }
+          } else {
+            if (Math.abs(enemy.vx) < 0.1) enemy.vx = 0.4;
+            enemy.x += enemy.vx;
+            if (enemy.x <= enemy.startX || enemy.x >= enemy.endX) {
+              enemy.vx *= -1;
+            }
+          }
+
+          enemy.vy = Math.min(MAX_FALL_SPEED, enemy.vy + BASE_GRAVITY);
+
+          if (isRainbow) {
+            enemy.x += enemy.vx;
+            for (const tile of tiles) {
+              if (tile.crumbled) continue;
+              if (checkAABB(enemy, tile)) {
+                if (enemy.vx > 0) {
+                  enemy.x = tile.x - enemy.w;
+                } else if (enemy.vx < 0) {
+                  enemy.x = tile.x + tile.w;
+                }
+                enemy.vx = 0;
+                break;
+              }
+            }
+          } else {
+            for (const tile of tiles) {
+              if (tile.crumbled) continue;
+              if (checkAABB(enemy, tile)) {
+                if (enemy.vx > 0) {
+                  enemy.x = tile.x - enemy.w;
+                } else if (enemy.vx < 0) {
+                  enemy.x = tile.x + tile.w;
+                }
+                enemy.vx *= -1;
+                enemy.x += enemy.vx * 2;
+                break;
+              }
+            }
+          }
+
+          enemy.y += enemy.vy;
+          enemy.grounded = false;
+          for (const tile of tiles) {
+            if (tile.crumbled) continue;
+            if (checkAABB(enemy, tile)) {
+              if (enemy.vy > 0) {
+                enemy.y = tile.y - enemy.h;
+                enemy.grounded = true;
+              } else if (enemy.vy < 0) {
+                enemy.y = tile.y + tile.h;
+              }
+              enemy.vy = 0;
+              break;
+            }
+          }
+
+          if (enemy.y > GAME_HEIGHT + 24) {
+            enemies.splice(i, 1);
+            continue;
+          }
+        }
+
+        if (checkAABB(player, enemy)) {
+          if (enemy.kind === 'RAINBOW') {
+            cheats.rainbowTouchTimer = 95;
+            if (frameCount % 5 === 0) {
+              spawnParticles(player.x + 6, player.y + 7, ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff2a54'], 4);
+            }
+          }
+
+          if (isGodCat) {
+            spawnParticles(enemy.x + 8, enemy.y + 6, ['#e63946', '#4cc9f0', '#9ef01a', '#ffffff'], 16);
+            enemies.splice(i, 1);
+            score += 200;
+          } else if (enemy.kind !== 'RAINBOW' && player.vy > 0 && player.y + player.h - player.vy <= enemy.y + 5) {
+            spawnParticles(enemy.x + 8, enemy.y + 6, ['#2a9d8f', '#9ef01a', '#ffffff'], 14);
+            enemies.splice(i, 1);
+            player.vy = phys.jumpForce * 0.72;
+            score += 200;
+          } else if (enemy.kind !== 'RAINBOW') {
+            damagePlayer();
+          }
+        }
+      }
+
+      for (let i = spikes.length - 1; i >= 0; i--) {
+        const spike = spikes[i];
+        if (checkAABB(player, spike)) {
+          if (isGodCat) {
+            spawnParticles(spike.x + 8, spike.y + 6, ['#e63946', '#ffffff', '#adb5bd'], 14);
+            spikes.splice(i, 1);
+            score += 150;
+          } else {
+            damagePlayer();
+          }
+        }
+      }
+
+      if (!cheats.nightmareMode && checkAABB(player, goal)) {
+        score += 500;
+        spawnParticles(goal.x + 8, goal.y + 8, ['#ffd166', '#ffffff', '#52b788'], 18);
+        currentLevelIndex++;
+        if (currentLevelIndex >= LEVELS.length) {
+          gameState = 'VICTORY';
+        } else {
+          loadLevel(currentLevelIndex);
+        }
+      }
+
+      if (settings.particlesEnabled) {
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.08;
+          p.life--;
+          if (p.life <= 0) {
+            particles.splice(i, 1);
+          }
+        }
+      } else {
+        particles = [];
+      }
+    }
+
+    function drawMaze3DView() {
+      const horizonY = GAME_HEIGHT / 2;
+      const env = getCurrentEnv();
+
+      let ceilColor = '#101322';
+      let floorBase = [24, 22, 28];
+      let wallA = [92, 96, 132];
+      let wallB = [64, 128, 104];
+
+      if (env === 'COTTON_CANDY') {
+        ceilColor = '#4a1c40';
+        floorBase = [86, 38, 72];
+        wallA = [244, 143, 193];
+        wallB = [179, 136, 235];
+      } else if (env === 'FOREST') {
+        ceilColor = '#091f18';
+        floorBase = [18, 44, 28];
+        wallA = [45, 106, 79];
+        wallB = [82, 183, 136];
+      } else if (env === 'MOUNTAINS') {
+        ceilColor = '#121a2f';
+        floorBase = [34, 42, 62];
+        wallA = [120, 135, 165];
+        wallB = [180, 200, 225];
+      } else if (env === 'DESERT') {
+        ceilColor = '#3a1c12';
+        floorBase = [94, 54, 26];
+        wallA = [217, 130, 59];
+        wallB = [180, 92, 46];
+      }
+
+      ctx.fillStyle = ceilColor;
+      ctx.fillRect(0, 0, GAME_WIDTH, horizonY);
+      ctx.fillStyle = `rgb(${floorBase[0]}, ${floorBase[1]}, ${floorBase[2]})`;
+      ctx.fillRect(0, horizonY, GAME_WIDTH, GAME_HEIGHT - horizonY);
+
+      for (let y = horizonY; y < GAME_HEIGHT; y += 3) {
+        const depthRatio = (y - horizonY) / (GAME_HEIGHT - horizonY);
+        const shade = 0.65 + depthRatio * 0.55;
+        ctx.fillStyle = `rgb(${Math.min(255, Math.floor(floorBase[0] * shade))}, ${Math.min(255, Math.floor(floorBase[1] * shade))}, ${Math.min(255, Math.floor(floorBase[2] * shade))})`;
+        ctx.fillRect(0, y, GAME_WIDTH, 3);
+      }
+
+      const numRays = GAME_WIDTH;
+      const fov = Math.PI / 3;
+      const n = mazeState.size;
+      const zBuffer = new Array(numRays).fill(999);
+
+      for (let col = 0; col < numRays; col++) {
+        const cameraXNorm = (2 * col) / numRays - 1;
+        const rayAngle = mazeState.angle + Math.atan(cameraXNorm * Math.tan(fov / 2));
+
+        const rayDirX = Math.cos(rayAngle);
+        const rayDirY = Math.sin(rayAngle);
+
+        let mapX = Math.floor(mazeState.playerX);
+        let mapY = Math.floor(mazeState.playerY);
+
+        const deltaDistX = rayDirX === 0 ? 1e30 : Math.abs(1 / rayDirX);
+        const deltaDistY = rayDirY === 0 ? 1e30 : Math.abs(1 / rayDirY);
+
+        let stepX = 0;
+        let stepY = 0;
+        let sideDistX = 0;
+        let sideDistY = 0;
+
+        if (rayDirX < 0) {
+          stepX = -1;
+          sideDistX = (mazeState.playerX - mapX) * deltaDistX;
+        } else {
+          stepX = 1;
+          sideDistX = (mapX + 1.0 - mazeState.playerX) * deltaDistX;
+        }
+
+        if (rayDirY < 0) {
+          stepY = -1;
+          sideDistY = (mazeState.playerY - mapY) * deltaDistY;
+        } else {
+          stepY = 1;
+          sideDistY = (mapY + 1.0 - mazeState.playerY) * deltaDistY;
+        }
+
+        let hit = 0;
+        let side = 0;
+        let steps = 0;
+
+        while (hit === 0 && steps < 48) {
+          steps++;
+          if (sideDistX < sideDistY) {
+            sideDistX += deltaDistX;
+            mapX += stepX;
+            side = 0;
+          } else {
+            sideDistY += deltaDistY;
+            mapY += stepY;
+            side = 1;
+          }
+
+          if (mapX < 0 || mapY < 0 || mapX >= n || mapY >= n) {
+            hit = 1;
+          } else {
+            const cell = mazeState.grid[mapY][mapX];
+            if (cell === 1 || cell === 2) {
+              hit = cell;
+            }
+          }
+        }
+
+        const rawDist = side === 0
+          ? (mapX - mazeState.playerX + (1 - stepX) / 2) / (rayDirX || 0.0001)
+          : (mapY - mazeState.playerY + (1 - stepY) / 2) / (rayDirY || 0.0001);
+
+        const perpWallDist = Math.max(0.08, rawDist * Math.cos(rayAngle - mazeState.angle));
+        zBuffer[col] = perpWallDist;
+
+        const lineHeight = Math.floor(GAME_HEIGHT / perpWallDist);
+        const drawStart = Math.max(0, Math.floor(-lineHeight / 2 + horizonY));
+        const drawEnd = Math.min(GAME_HEIGHT, Math.floor(lineHeight / 2 + horizonY));
+
+        const shadeFactor = Math.max(0.18, Math.min(1.0, 1.0 / (1.0 + perpWallDist * 0.14))) * (side === 1 ? 0.72 : 1.0);
+
+        const chosenWall = hit === 2 ? wallB : wallA;
+        const r = Math.floor(chosenWall[0] * shadeFactor);
+        const g = Math.floor(chosenWall[1] * shadeFactor);
+        const b = Math.floor(chosenWall[2] * shadeFactor);
+
+        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+        ctx.fillRect(col, drawStart, 1, drawEnd - drawStart);
+
+        if (lineHeight > 14 && (col % 6 === 0)) {
+          ctx.fillStyle = `rgba(17, 17, 25, ${0.35 * shadeFactor})`;
+          ctx.fillRect(col, drawStart, 1, drawEnd - drawStart);
+        }
+      }
+
+      const goalWorldX = n - 1.5;
+      const goalWorldY = n - 1.5;
+      const dx = goalWorldX - mazeState.playerX;
+      const dy = goalWorldY - mazeState.playerY;
+      const distGoal = Math.hypot(dx, dy);
+      let angleToGoal = Math.atan2(dy, dx) - mazeState.angle;
+      while (angleToGoal > Math.PI) angleToGoal -= Math.PI * 2;
+      while (angleToGoal < -Math.PI) angleToGoal += Math.PI * 2;
+
+      if (Math.abs(angleToGoal) < fov * 0.65 && distGoal > 0.15) {
+        const screenX = Math.floor((0.5 + (angleToGoal / fov)) * GAME_WIDTH);
+        const spriteSize = Math.max(6, Math.min(90, Math.floor(GAME_HEIGHT / distGoal)));
+        if (screenX >= 0 && screenX < GAME_WIDTH && distGoal < zBuffer[screenX]) {
+          const pulse = Math.sin(frameCount * 0.15) * 2;
+          const sz = Math.round(spriteSize * 0.55 + pulse);
+          const sy = Math.round(horizonY - sz / 2);
+          ctx.fillStyle = '#ffd166';
+          ctx.fillRect(Math.round(screenX - sz / 2), sy, sz, sz);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(Math.round(screenX - sz / 4), Math.round(sy + sz / 4), Math.max(2, Math.floor(sz / 2)), Math.max(2, Math.floor(sz / 2)));
+        }
+      }
+
+      const mapScale = 4;
+      const mapPad = 6;
+      const mapSizePx = n * mapScale;
+      const mapX0 = GAME_WIDTH - mapSizePx - mapPad;
+      const mapY0 = 20;
+
+      ctx.fillStyle = 'rgba(10, 12, 20, 0.85)';
+      ctx.fillRect(mapX0 - 2, mapY0 - 2, mapSizePx + 4, mapSizePx + 4);
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mapX0 - 2, mapY0 - 2, mapSizePx + 4, mapSizePx + 4);
+
+      for (let gy = 0; gy < n; gy++) {
+        for (let gx = 0; gx < n; gx++) {
+          const cVal = mazeState.grid[gy][gx];
+          if (cVal === 1) {
+            ctx.fillStyle = '#4a4e69';
+            ctx.fillRect(mapX0 + gx * mapScale, mapY0 + gy * mapScale, mapScale, mapScale);
+          } else if (cVal === 2) {
+            ctx.fillStyle = '#2d6a4f';
+            ctx.fillRect(mapX0 + gx * mapScale, mapY0 + gy * mapScale, mapScale, mapScale);
+          } else if (cVal === 3) {
+            ctx.fillStyle = '#ffd166';
+            ctx.fillRect(mapX0 + gx * mapScale, mapY0 + gy * mapScale, mapScale, mapScale);
+          }
+        }
+      }
+
+      const pxMap = mapX0 + mazeState.playerX * mapScale;
+      const pyMap = mapY0 + mazeState.playerY * mapScale;
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(Math.round(pxMap - 1), Math.round(pyMap - 1), 3, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.round(pxMap + Math.cos(mazeState.angle) * 3), Math.round(pyMap + Math.sin(mazeState.angle) * 3), 2, 2);
+
+      if (mazeState.transitionFlash > 0) {
+        ctx.fillStyle = `rgba(255, 209, 102, ${mazeState.transitionFlash / 28})`;
+        ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+      }
+    }
+
+    function drawSettingsModal() {
+      const panel = { x: 82, y: 34, w: 220, h: 148 };
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      ctx.fillStyle = '#141624';
+      ctx.fillRect(panel.x, panel.y, panel.w, panel.h);
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(panel.x, panel.y, panel.w, panel.h);
+
+      ctx.fillStyle = '#252942';
+      ctx.fillRect(panel.x + 2, panel.y + 2, panel.w - 4, 18);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffd166';
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillText('SETTINGS', panel.x + 10, panel.y + 14);
+
+      const closeBtn = { x: panel.x + panel.w - 18, y: panel.y + 6, w: 12, h: 12 };
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText('X', closeBtn.x + 6, closeBtn.y + 9);
+
+      const zoomLabel = `${ZOOM_LEVELS[settings.zoomIndex]}x`;
+      const fireLabel = FIRE_MODES[settings.fireModeIndex];
+      const partLabel = settings.particlesEnabled ? 'ON' : 'OFF';
+      const hudLabel = settings.showHud ? 'ON' : 'OFF';
+
+      const optionItems = [
+        { label: 'ZOOM', val: zoomLabel, y: panel.y + 28 },
+        { label: 'FIRE', val: fireLabel, y: panel.y + 48 },
+        { label: 'PARTICLES', val: partLabel, y: panel.y + 68 },
+        { label: 'HUD', val: hudLabel, y: panel.y + 88 }
+      ];
+
+      for (const opt of optionItems) {
+        ctx.fillStyle = '#1d2136';
+        ctx.fillRect(panel.x + 12, opt.y, panel.w - 24, 16);
+        ctx.strokeStyle = '#4a4e69';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(panel.x + 12, opt.y, panel.w - 24, 16);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#edf2f4';
+        ctx.font = '9px "Courier New", monospace';
+        ctx.fillText(opt.label, panel.x + 18, opt.y + 11);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffd166';
+        ctx.fillText(opt.val, panel.x + panel.w - 18, opt.y + 11);
+      }
+
+      const codeBox = { x: panel.x + 14, y: panel.y + 114, w: 122, h: 18 };
+      ctx.fillStyle = '#090a10';
+      ctx.fillRect(codeBox.x, codeBox.y, codeBox.w, codeBox.h);
+      ctx.strokeStyle = codeFocused ? '#ffd166' : '#8d99ae';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(codeBox.x, codeBox.y, codeBox.w, codeBox.h);
+
+      ctx.textAlign = 'left';
+      ctx.font = '9px "Courier New", monospace';
+      if (codeInput.length === 0) {
+        ctx.fillStyle = '#6c757d';
+        ctx.fillText('CODE...', codeBox.x + 6, codeBox.y + 12);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(codeInput, codeBox.x + 6, codeBox.y + 12);
+      }
+
+      if (codeFocused && Math.floor(frameCount / 20) % 2 === 0) {
+        const textW = ctx.measureText(codeInput).width;
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(codeBox.x + 7 + textW, codeBox.y + 4, 1, 10);
+      }
+
+      const applyBtn = { x: panel.x + 142, y: panel.y + 114, w: 64, h: 18 };
+      ctx.fillStyle = '#3d405b';
+      ctx.fillRect(applyBtn.x, applyBtn.y, applyBtn.w, applyBtn.h);
+      ctx.strokeStyle = '#ffd166';
+      ctx.strokeRect(applyBtn.x, applyBtn.y, applyBtn.w, applyBtn.h);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd166';
+      ctx.font = 'bold 9px "Courier New", monospace';
+      ctx.fillText('ENTER', applyBtn.x + applyBtn.w / 2, applyBtn.y + 12);
+
+      if (codeStatus) {
+        ctx.font = '8px "Courier New", monospace';
+        ctx.fillStyle = cheats.unlocked ? '#52b788' : '#e63946';
+        ctx.fillText(codeStatus, panel.x + panel.w / 2, panel.y + 141);
+      }
+    }
+
+    function drawStartScreen() {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      if (settings.fireModeIndex !== 2) {
+        const scale = settings.fireModeIndex === 1 ? 0.55 : 1.0;
+
+        ctx.fillStyle = `rgba(158, 42, 43, ${0.14 * scale})`;
+        ctx.fillRect(0, GAME_HEIGHT - 58, GAME_WIDTH, 58);
+        ctx.fillStyle = `rgba(230, 57, 70, ${0.22 * scale})`;
+        ctx.fillRect(0, GAME_HEIGHT - 38, GAME_WIDTH, 38);
+
+        if (settings.particlesEnabled) {
+          for (const em of startEmbers) {
+            ctx.fillStyle = em.color;
+            ctx.fillRect(Math.round(em.x), Math.round(em.y), em.size, em.size);
+          }
+        }
+
+        const colWidth = 2;
+        const numCols = Math.ceil(GAME_WIDTH / colWidth);
+        const t = frameCount * 0.08;
+
+        for (let i = 0; i < numCols; i++) {
+          const x = i * colWidth;
+          const wave1 = Math.sin(i * 0.22 + t);
+          const wave2 = Math.cos(i * 0.45 - t * 1.3);
+          const wave3 = Math.sin(i * 0.9 + t * 1.9);
+          const flicker = (wave1 + wave2 * 0.6 + wave3 * 0.4 + 2.0) / 4.0;
+
+          const flameHeight = Math.floor((14 + flicker * 26) * scale);
+
+          ctx.fillStyle = '#9e2a2b';
+          ctx.fillRect(x, GAME_HEIGHT - flameHeight, colWidth, flameHeight);
+
+          const redHeight = Math.floor(flameHeight * 0.78);
+          ctx.fillStyle = '#e63946';
+          ctx.fillRect(x, GAME_HEIGHT - redHeight, colWidth, redHeight);
+
+          const orangeHeight = Math.floor(flameHeight * 0.56);
+          ctx.fillStyle = '#f77f00';
+          ctx.fillRect(x, GAME_HEIGHT - orangeHeight, colWidth, orangeHeight);
+
+          const yellowHeight = Math.floor(flameHeight * 0.34);
+          ctx.fillStyle = '#ffd166';
+          ctx.fillRect(x, GAME_HEIGHT - yellowHeight, colWidth, yellowHeight);
+
+          const whiteHeight = Math.max(2, Math.floor(flameHeight * 0.14));
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x, GAME_HEIGHT - whiteHeight, colWidth, whiteHeight);
+
+          if (settings.particlesEnabled && flicker > 0.72 && (i + Math.floor(frameCount / 6)) % 3 === 0) {
+            ctx.fillStyle = '#f77f00';
+            ctx.fillRect(x, GAME_HEIGHT - flameHeight - 4, 2, 2);
+          }
+        }
+      }
+
+      ctx.textAlign = 'center';
+
+      ctx.fillStyle = '#9e2a2b';
+      ctx.font = 'bold 26px "Courier New", monospace';
+      ctx.fillText('PIXEL QUEST', GAME_WIDTH / 2 + 2, 68);
+
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('PIXEL QUEST', GAME_WIDTH / 2, 66);
+
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(GAME_WIDTH / 2 - 70, 76, 140, 2);
+      ctx.fillStyle = '#ffd166';
+      ctx.fillRect(GAME_WIDTH / 2 - 30, 76, 60, 2);
+
+      const playBtn = { x: GAME_WIDTH / 2 - 64, y: 96, w: 128, h: 20 };
+      ctx.fillStyle = '#252942';
+      ctx.fillRect(playBtn.x, playBtn.y, playBtn.w, playBtn.h);
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(playBtn.x, playBtn.y, playBtn.w, playBtn.h);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillText('PLAY GAME', GAME_WIDTH / 2, playBtn.y + 13);
+
+      ctx.fillStyle = '#adb5bd';
+      ctx.font = 'bold 9px "Courier New", monospace';
+      ctx.fillText('setting', GAME_WIDTH / 2, 132);
+      ctx.fillStyle = '#4a4e69';
+      ctx.fillRect(GAME_WIDTH / 2 - 22, 135, 44, 1);
+
+      if (settingsOpen) {
+        drawSettingsModal();
+      }
+    }
+
+    function drawCheatMenu() {
+      if (!cheats.menuOpen) return;
+
+      const curH = getCheatMenuCurrentHeight();
+      const bodyHeight = Math.max(0, curH - cheatMenu.barH);
+
+      ctx.fillStyle = 'rgba(12, 14, 24, 0.95)';
+      ctx.fillRect(cheatMenu.x, cheatMenu.y, cheatMenu.w, curH);
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cheatMenu.x, cheatMenu.y, cheatMenu.w, curH);
+
+      ctx.fillStyle = '#2b2d42';
+      ctx.fillRect(cheatMenu.x + 2, cheatMenu.y + 2, cheatMenu.w - 4, cheatMenu.barH - 2);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffd166';
+      ctx.font = 'bold 8px "Courier New", monospace';
+      ctx.fillText('CHEATS [1980]', cheatMenu.x + 6, cheatMenu.y + 11);
+
+      const collapseBtn = { x: cheatMenu.x + cheatMenu.w - 28, y: cheatMenu.y + 3, w: 11, h: 11 };
+      ctx.fillStyle = '#4a4e69';
+      ctx.fillRect(collapseBtn.x, collapseBtn.y, collapseBtn.w, collapseBtn.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText(cheats.collapsed ? '+' : '-', collapseBtn.x + 5.5, collapseBtn.y + 8);
+
+      const closeBtn = { x: cheatMenu.x + cheatMenu.w - 15, y: cheatMenu.y + 3, w: 11, h: 11 };
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('X', closeBtn.x + 5.5, closeBtn.y + 8);
+
+      if (bodyHeight <= 6) return;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cheatMenu.x + 2, cheatMenu.y + cheatMenu.barH, cheatMenu.w - 4, bodyHeight - 2);
+      ctx.clip();
+
+      const rows = getCheatMenuRows();
+      const visibleCount = 7;
+      const maxScroll = Math.max(0, rows.length - visibleCount);
+      const startIdx = Math.max(0, Math.min(maxScroll, Math.round(cheats.scrollOffset)));
+
+      ctx.font = '8px "Courier New", monospace';
+      for (let i = 0; i < visibleCount; i++) {
+        const idx = startIdx + i;
+        if (idx >= rows.length) break;
+        const row = rows[idx];
+        const ry = cheatMenu.y + 20 + i * 18;
+
+        if (row.type === 'env') {
+          const envKey = getCurrentEnv();
+          const isCustom = envKey !== 'DEFAULT';
+          ctx.fillStyle = isCustom ? '#2b1e3d' : '#191c2e';
+          ctx.fillRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+          ctx.strokeStyle = isCustom ? '#ff9ebb' : '#3d405b';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#edf2f4';
+          ctx.fillText('ENV', cheatMenu.x + 10, ry + 10);
+
+          ctx.textAlign = 'right';
+          ctx.fillStyle = isCustom ? '#ffd166' : '#8d99ae';
+          ctx.fillText(ENV_LABELS[envKey], cheatMenu.x + cheatMenu.w - 16, ry + 10);
+          continue;
+        }
+
+        if (row.type === 'spawn') {
+          const isSelected = cheats.spawnTool === row.mode;
+          ctx.fillStyle = isSelected ? '#2b2442' : '#191c2e';
+          ctx.fillRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+          ctx.strokeStyle = isSelected ? '#ffd166' : '#3d405b';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#edf2f4';
+          ctx.fillText(row.label, cheatMenu.x + 10, ry + 10);
+
+          ctx.textAlign = 'right';
+          ctx.fillStyle = isSelected ? '#ffd166' : '#8d99ae';
+          ctx.fillText(isSelected ? 'CLICK' : 'OFF', cheatMenu.x + cheatMenu.w - 16, ry + 10);
+          continue;
+        }
+
+        let isActive = false;
+        if (row.type === 'maze3d') isActive = !!cheats.maze3D;
+        else if (row.type === 'bool') isActive = !!cheats[row.key];
+        else if (row.type === 'nightmare') isActive = !!cheats.nightmareMode;
+        else if (row.key === 'greenBoy') isActive = cheats.characterMode === 'GREEN_BOY';
+        else if (row.key === 'godCat') isActive = cheats.characterMode === 'GOD_CAT';
+
+        ctx.fillStyle = isActive ? '#1f3a2e' : '#191c2e';
+        ctx.fillRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+        ctx.strokeStyle = isActive ? '#52b788' : '#3d405b';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(cheatMenu.x + 6, ry, cheatMenu.w - 18, 15);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#edf2f4';
+        ctx.fillText(row.label, cheatMenu.x + 10, ry + 10);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = isActive ? '#9ef01a' : '#8d99ae';
+        ctx.fillText(isActive ? 'ON' : 'OFF', cheatMenu.x + cheatMenu.w - 16, ry + 10);
+      }
+
+      if (maxScroll > 0) {
+        const trackX = cheatMenu.x + cheatMenu.w - 9;
+        const trackY = cheatMenu.y + 20;
+        const trackH = visibleCount * 18 - 3;
+        ctx.fillStyle = '#11131f';
+        ctx.fillRect(trackX, trackY, 4, trackH);
+
+        const thumbH = Math.max(14, Math.floor((visibleCount / rows.length) * trackH));
+        const thumbY = trackY + Math.floor((startIdx / maxScroll) * (trackH - thumbH));
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(trackX, thumbY, 4, thumbH);
+      }
+
+      ctx.restore();
+    }
+
+    function drawPixelCloud(x, y, c1 = '#26293e', c2 = '#313552') {
+      ctx.fillStyle = c1;
+      ctx.fillRect(x + 4, y, 16, 4);
+      ctx.fillRect(x, y + 4, 24, 5);
+      ctx.fillStyle = c2;
+      ctx.fillRect(x + 5, y + 1, 14, 2);
+      ctx.fillRect(x + 2, y + 4, 20, 2);
+    }
+
+    function drawBackground() {
+      const env = getCurrentEnv();
+
+      if (cheats.nightmareMode) {
+        ctx.fillStyle = '#09050a';
+        ctx.fillRect(0, 0, GAME_WIDTH, 70);
+        ctx.fillStyle = '#12070d';
+        ctx.fillRect(0, 70, GAME_WIDTH, 70);
+        ctx.fillStyle = '#1a0911';
+        ctx.fillRect(0, 140, GAME_WIDTH, 76);
+      } else if (env === 'COTTON_CANDY') {
+        ctx.fillStyle = '#ffb5d8';
+        ctx.fillRect(0, 0, GAME_WIDTH, 72);
+        ctx.fillStyle = '#ffcce6';
+        ctx.fillRect(0, 72, GAME_WIDTH, 72);
+        ctx.fillStyle = '#e0c3fc';
+        ctx.fillRect(0, 144, GAME_WIDTH, 72);
+
+        ctx.fillStyle = '#fff0f6';
+        ctx.fillRect(306, 24, 16, 16);
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(310, 28, 8, 8);
+      } else if (env === 'FOREST') {
+        ctx.fillStyle = '#0d2824';
+        ctx.fillRect(0, 0, GAME_WIDTH, 72);
+        ctx.fillStyle = '#133830';
+        ctx.fillRect(0, 72, GAME_WIDTH, 72);
+        ctx.fillStyle = '#19473a';
+        ctx.fillRect(0, 144, GAME_WIDTH, 72);
+
+        ctx.fillStyle = '#d8f3dc';
+        ctx.fillRect(310, 26, 12, 12);
+      } else if (env === 'MOUNTAINS') {
+        ctx.fillStyle = '#141d38';
+        ctx.fillRect(0, 0, GAME_WIDTH, 72);
+        ctx.fillStyle = '#1f2d52';
+        ctx.fillRect(0, 72, GAME_WIDTH, 72);
+        ctx.fillStyle = '#2d406e';
+        ctx.fillRect(0, 144, GAME_WIDTH, 72);
+
+        ctx.fillStyle = '#e9ecef';
+        ctx.fillRect(310, 24, 14, 14);
+      } else if (env === 'DESERT') {
+        ctx.fillStyle = '#5c2319';
+        ctx.fillRect(0, 0, GAME_WIDTH, 72);
+        ctx.fillStyle = '#9c3d22';
+        ctx.fillRect(0, 72, GAME_WIDTH, 72);
+        ctx.fillStyle = '#d96b27';
+        ctx.fillRect(0, 144, GAME_WIDTH, 72);
+
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(306, 24, 18, 18);
+        ctx.fillStyle = '#fff3b0';
+        ctx.fillRect(310, 28, 10, 10);
+      } else {
+        ctx.fillStyle = '#151726';
+        ctx.fillRect(0, 0, GAME_WIDTH, 70);
+        ctx.fillStyle = '#1b1e32';
+        ctx.fillRect(0, 70, GAME_WIDTH, 70);
+        ctx.fillStyle = '#22263f';
+        ctx.fillRect(0, 140, GAME_WIDTH, 76);
+
+        ctx.fillStyle = '#fefae0';
+        ctx.fillRect(310, 26, 14, 14);
+        ctx.fillRect(308, 28, 18, 10);
+        ctx.fillRect(312, 24, 10, 18);
+        ctx.fillStyle = '#faedcd';
+        ctx.fillRect(313, 29, 3, 3);
+        ctx.fillRect(319, 34, 2, 2);
+      }
+
+      for (let i = 0; i < 32; i++) {
+        const sx = (i * 47 + 13) % GAME_WIDTH;
+        const sy = (i * 23 + 9) % 120;
+        const blink = (Math.floor(frameCount / 28) + i) % 4;
+        if (env === 'DESERT') {
+          ctx.fillStyle = blink === 0 ? '#ffd166' : '#b55424';
+        } else if (env === 'COTTON_CANDY') {
+          ctx.fillStyle = blink === 0 ? '#ffffff' : '#f78fb3';
+        } else {
+          ctx.fillStyle = cheats.nightmareMode
+            ? (blink === 0 ? '#e63946' : '#4a1520')
+            : (blink === 0 ? '#ffffff' : (blink === 1 ? '#8d99ae' : '#4a4e69'));
+        }
+        ctx.fillRect(sx, sy, 1, 1);
+      }
+
+      const cloudOffset1 = (Math.floor(frameCount * 0.08) - Math.floor(cameraX * 0.25)) % (GAME_WIDTH + 40);
+      const cloudOffset2 = (Math.floor(frameCount * 0.05 + 180) - Math.floor(cameraX * 0.2)) % (GAME_WIDTH + 40);
+      const c1X = ((cloudOffset1 % (GAME_WIDTH + 40)) + (GAME_WIDTH + 40)) % (GAME_WIDTH + 40) - 30;
+      const c2X = ((cloudOffset2 % (GAME_WIDTH + 40)) + (GAME_WIDTH + 40)) % (GAME_WIDTH + 40) - 30;
+
+      if (env === 'COTTON_CANDY') {
+        drawPixelCloud(c1X, 36, '#ff85b3', '#ffe3ec');
+        drawPixelCloud(c2X, 54, '#cdb4db', '#f3e8ff');
+      } else if (env !== 'DESERT') {
+        drawPixelCloud(c1X, 38);
+        drawPixelCloud(c2X, 56);
+      }
+
+      if (env === 'FOREST') {
+        for (let tx = 8; tx < GAME_WIDTH; tx += 36) {
+          ctx.fillStyle = '#0a1f1b';
+          ctx.fillRect(tx + 8, 148, 6, 48);
+          ctx.fillStyle = '#1b4332';
+          ctx.fillRect(tx, 128, 22, 22);
+          ctx.fillStyle = '#2d6a4f';
+          ctx.fillRect(tx + 3, 114, 16, 16);
+          ctx.fillStyle = '#40916c';
+          ctx.fillRect(tx + 6, 104, 10, 12);
+        }
+      } else if (env === 'MOUNTAINS') {
+        ctx.fillStyle = '#2b3a55';
+        ctx.beginPath();
+        ctx.moveTo(10, 196);
+        ctx.lineTo(68, 92);
+        ctx.lineTo(126, 196);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#e9ecef';
+        ctx.beginPath();
+        ctx.moveTo(68, 92);
+        ctx.lineTo(54, 118);
+        ctx.lineTo(82, 118);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#23314d';
+        ctx.beginPath();
+        ctx.moveTo(150, 196);
+        ctx.lineTo(235, 76);
+        ctx.lineTo(320, 196);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#f8f9fa';
+        ctx.beginPath();
+        ctx.moveTo(235, 76);
+        ctx.lineTo(216, 108);
+        ctx.lineTo(254, 108);
+        ctx.closePath();
+        ctx.fill();
+      } else if (env === 'DESERT') {
+        ctx.fillStyle = '#b85227';
+        ctx.fillRect(20, 134, 72, 62);
+        ctx.fillRect(32, 122, 48, 12);
+        ctx.fillStyle = '#e07a38';
+        ctx.fillRect(20, 134, 72, 3);
+
+        ctx.fillStyle = '#9e421d';
+        ctx.fillRect(225, 126, 98, 70);
+        ctx.fillRect(242, 112, 64, 14);
+        ctx.fillStyle = '#e07a38';
+        ctx.fillRect(225, 126, 98, 3);
+      } else if (env === 'COTTON_CANDY') {
+        ctx.fillStyle = '#f4a4c0';
+        ctx.fillRect(24, 136, 60, 60);
+        ctx.fillRect(36, 122, 36, 14);
+        ctx.fillStyle = '#fff0f6';
+        ctx.fillRect(36, 122, 36, 4);
+
+        ctx.fillStyle = '#d8b4e2';
+        ctx.fillRect(225, 128, 86, 68);
+        ctx.fillRect(240, 114, 56, 14);
+        ctx.fillStyle = '#fff0f6';
+        ctx.fillRect(240, 114, 56, 4);
+      } else {
+        ctx.fillStyle = '#23273d';
+        ctx.fillRect(16, 132, 68, 68);
+        ctx.fillRect(28, 118, 44, 14);
+        ctx.fillRect(40, 106, 20, 12);
+        ctx.fillStyle = '#4a4e69';
+        ctx.fillRect(44, 106, 12, 6);
+        ctx.fillRect(40, 112, 20, 3);
+
+        ctx.fillStyle = '#23273d';
+        ctx.fillRect(220, 124, 96, 76);
+        ctx.fillRect(238, 108, 60, 16);
+        ctx.fillRect(254, 96, 28, 12);
+        ctx.fillStyle = '#4a4e69';
+        ctx.fillRect(258, 96, 20, 6);
+        ctx.fillRect(252, 102, 32, 3);
+
+        ctx.fillStyle = '#1c1f30';
+        ctx.fillRect(95, 152, 90, 48);
+        ctx.fillRect(115, 142, 50, 10);
+        ctx.fillRect(320, 148, 64, 52);
+      }
+    }
+
+    function drawTiles() {
+      const env = getCurrentEnv();
+
+      for (const t of tiles) {
+        if (t.crumbled) continue;
+        if (t.x + t.w < cameraX - 16 || t.x > cameraX + GAME_WIDTH + 16) continue;
+
+        const jitterX = t.crumbleTimer > 0 ? Math.round((Math.random() - 0.5) * 2) : 0;
+        const jitterY = t.crumbleTimer > 0 ? Math.round((Math.random() - 0.5) * 2) : 0;
+        const tx = t.x + jitterX;
+        const ty = t.y + jitterY;
+
+        let bodyCol = '#3d405b';
+        let hiCol = '#5c6084';
+        let lineCol = '#222436';
+        let topCol1 = '#74c69d';
+        let topCol2 = '#52b788';
+        let topCol3 = '#2d6a4f';
+
+        if (cheats.nightmareMode) {
+          bodyCol = '#2b1824';
+          hiCol = '#4a293d';
+          lineCol = '#181018';
+          topCol1 = '#592e3e';
+          topCol2 = '#3f1e2b';
+          topCol3 = '#261019';
+        } else if (env === 'COTTON_CANDY') {
+          bodyCol = '#e5989b';
+          hiCol = '#ffb4a2';
+          lineCol = '#b56576';
+          topCol1 = '#ffffff';
+          topCol2 = '#ff9ebb';
+          topCol3 = '#cdb4db';
+        } else if (env === 'FOREST') {
+          bodyCol = '#4a321f';
+          hiCol = '#6f4518';
+          lineCol = '#2b180c';
+          topCol1 = '#9ef01a';
+          topCol2 = '#55a630';
+          topCol3 = '#2b9348';
+        } else if (env === 'MOUNTAINS') {
+          bodyCol = '#495057';
+          hiCol = '#adb5bd';
+          lineCol = '#212529';
+          topCol1 = '#ffffff';
+          topCol2 = '#dee2e6';
+          topCol3 = '#868e96';
+        } else if (env === 'DESERT') {
+          bodyCol = '#c86d2d';
+          hiCol = '#f4a261';
+          lineCol = '#7f3f14';
+          topCol1 = '#ffd166';
+          topCol2 = '#e76f51';
+          topCol3 = '#9e421d';
+        }
+
+        ctx.fillStyle = bodyCol;
+        ctx.fillRect(tx, ty, t.w, t.h);
+
+        ctx.fillStyle = hiCol;
+        ctx.fillRect(tx + 1, ty + 1, t.w - 2, 1);
+        ctx.fillRect(tx + 1, ty + 9, t.w - 2, 1);
+        ctx.fillRect(tx + 1, ty + 1, 1, 6);
+        ctx.fillRect(tx + 9, ty + 9, 1, 6);
+
+        ctx.fillStyle = lineCol;
+        ctx.fillRect(tx, ty + 7, t.w, 1);
+        ctx.fillRect(tx, ty + 15, t.w, 1);
+        ctx.fillRect(tx + 7, ty, 1, 7);
+        ctx.fillRect(tx + 15, ty + 8, 1, 8);
+
+        if (t.isBottom) {
+          ctx.fillStyle = '#141522';
+          ctx.fillRect(tx, ty + 14, t.w, 2);
+        }
+
+        if (t.isTop) {
+          ctx.fillStyle = '#111119';
+          ctx.fillRect(tx, ty - 1, t.w, 1);
+          ctx.fillStyle = topCol1;
+          ctx.fillRect(tx, ty, t.w, 1);
+          ctx.fillStyle = topCol2;
+          ctx.fillRect(tx, ty + 1, t.w, 2);
+          ctx.fillStyle = topCol3;
+          ctx.fillRect(tx, ty + 3, t.w, 1);
+
+          if (env === 'COTTON_CANDY' && !cheats.nightmareMode) {
+            ctx.fillStyle = '#ffd166';
+            ctx.fillRect(tx + 3, ty + 1, 2, 1);
+            ctx.fillStyle = '#4cc9f0';
+            ctx.fillRect(tx + 10, ty + 1, 2, 1);
+          } else if (!cheats.nightmareMode && t.hasFlower) {
+            ctx.fillStyle = '#40916c';
+            ctx.fillRect(tx + 8, ty - 2, 1, 2);
+            ctx.fillStyle = t.flowerColor;
+            ctx.fillRect(tx + 7, ty - 4, 3, 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(tx + 8, ty - 3, 1, 1);
+          }
+        }
+      }
+    }
+
+    function drawWaterDrops() {
+      if (!settings.particlesEnabled || waterDrops.length === 0) return;
+
+      for (const d of waterDrops) {
+        const alpha = Math.max(0.25, Math.min(0.92, d.life / 120));
+        ctx.fillStyle = `rgba(76, 201, 240, ${alpha})`;
+        ctx.fillRect(Math.round(d.x), Math.round(d.y), 2, 2);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.65})`;
+        ctx.fillRect(Math.round(d.x), Math.round(d.y), 1, 1);
+      }
+    }
+
+    function drawSpikes() {
+      for (const s of spikes) {
+        drawPixelMatrix(SPIKE_SPRITE, s.x, s.y, 1, false);
+      }
+    }
+
+    function drawGoal() {
+      if (cheats.nightmareMode) return;
+      drawPixelMatrix(FLAG_SPRITE, goal.x, goal.y, 1, false);
+    }
+
+    function drawNightmareMonster() {
+      if (!cheats.nightmareMode || nightmare.monsterBanished) return;
+
+      const mx = Math.round(nightmare.monsterX);
+      const my = Math.round(nightmare.monsterY);
+      const bob = Math.round(Math.sin(frameCount * 0.16) * 2);
+
+      if (nightmare.armReach > 0) {
+        const armStartX = mx + 24;
+        const armStartY = my + 12 + bob;
+        const armEndX = mx + 24 + Math.round(nightmare.armReach);
+
+        ctx.fillStyle = '#111119';
+        ctx.fillRect(armStartX, armStartY - 3, armEndX - armStartX, 7);
+        ctx.fillStyle = '#9e2a2b';
+        ctx.fillRect(armStartX, armStartY - 2, armEndX - armStartX, 5);
+        ctx.fillStyle = '#e63946';
+        ctx.fillRect(armStartX, armStartY - 1, armEndX - armStartX, 2);
+
+        ctx.fillStyle = '#111119';
+        ctx.fillRect(armEndX - 2, armStartY - 4, 7, 9);
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(armEndX, armStartY - 2, 4, 5);
+      }
+
+      ctx.fillStyle = '#111119';
+      ctx.fillRect(mx - 2, my - 4 + bob, 28, 28);
+      ctx.fillStyle = '#3a0c18';
+      ctx.fillRect(mx, my - 2 + bob, 24, 24);
+      ctx.fillStyle = '#7f1d2d';
+      ctx.fillRect(mx + 2, my + bob, 20, 16);
+
+      ctx.fillStyle = '#ffd166';
+      ctx.fillRect(mx + 14, my + 5 + bob, 4, 4);
+      ctx.fillRect(mx + 20, my + 5 + bob, 4, 4);
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(mx + 15, my + 6 + bob, 2, 2);
+      ctx.fillRect(mx + 21, my + 6 + bob, 2, 2);
+
+      ctx.fillStyle = '#ffffff';
+      for (let t = 0; t < 5; t++) {
+        ctx.fillRect(mx + 13 + t * 2, my + 13 + bob, 1, 2);
+      }
+    }
+
+    function drawPlayerCharacter() {
+      if (player.invulnTimer > 0 && Math.floor(frameCount / 6) % 2 !== 0) {
+        return;
+      }
+
+      const drawX = Math.round(player.x - 4);
+      const groundAlignY = Math.round(player.y + player.h);
+
+      if (cheats.characterMode === 'GOD_CAT') {
+        const pulse = Math.sin(frameCount * 0.14) * 1.5;
+        const auraRadius = 12 + pulse;
+
+        ctx.fillStyle = 'rgba(255, 209, 102, 0.16)';
+        ctx.fillRect(Math.round(player.x + 6 - auraRadius), Math.round(groundAlignY - 9 - auraRadius), Math.round(auraRadius * 2), Math.round(auraRadius * 2));
+
+        ctx.fillStyle = 'rgba(76, 201, 240, 0.18)';
+        ctx.fillRect(Math.round(player.x + 6 - auraRadius * 0.65), Math.round(groundAlignY - 9 - auraRadius * 0.65), Math.round(auraRadius * 1.3), Math.round(auraRadius * 1.3));
+
+        let catSprite = REF_CAT_SIT_1;
+        const isMoving = keys.left || keys.right || keys.up || keys.down || Math.abs(player.vx) > 0.12 || !player.grounded;
+
+        if (!isMoving) {
+          if (cheats.lickAnimFrames > 0) {
+            catSprite = Math.floor(cheats.lickAnimFrames / 6) % 2 === 0 ? REF_CAT_LICK : REF_CAT_SIT_1;
+          } else {
+            catSprite = Math.floor(frameCount / 26) % 2 === 0 ? REF_CAT_SIT_1 : REF_CAT_SIT_2;
+          }
+        } else {
+          catSprite = Math.floor(frameCount / 10) % 2 === 0 ? REF_CAT_MOVE_1 : REF_CAT_MOVE_2;
+        }
+
+        const catDrawY = groundAlignY - catSprite.length;
+        drawPixelMatrix(catSprite, drawX - 1, catDrawY, 1, player.facingLeft);
+
+        if (cheats.lickAnimFrames > 0 && frameCount % 8 === 0) {
+          ctx.fillStyle = '#ffd166';
+          ctx.fillRect(drawX + (player.facingLeft ? 2 : 16), catDrawY + 7, 2, 2);
+        }
+        return;
+      }
+
+      if (cheats.characterMode === 'GREEN_BOY') {
+        let boySprite = GREEN_BOY_IDLE;
+        if (!player.grounded && !cheats.fly) {
+          boySprite = GREEN_BOY_JUMP;
+        } else if (Math.abs(player.vx) > 0.15 || (cheats.fly && (keys.up || keys.down))) {
+          boySprite = Math.floor(frameCount / 12) % 2 === 0 ? GREEN_BOY_IDLE : GREEN_BOY_WALK;
+        }
+        const boyDrawY = groundAlignY - boySprite.length;
+        drawPixelMatrix(boySprite, drawX, boyDrawY, 1, player.facingLeft);
+        return;
+      }
+
+      let activePlayerSprite = PLAYER_IDLE;
+      if (!player.grounded && !cheats.fly) {
+        activePlayerSprite = PLAYER_JUMP;
+      } else if (Math.abs(player.vx) > 0.15 || (cheats.fly && (keys.up || keys.down))) {
+        activePlayerSprite = Math.floor(frameCount / 12) % 2 === 0 ? PLAYER_IDLE : PLAYER_WALK;
+      }
+
+      const playerDrawY = groundAlignY - activePlayerSprite.length;
+      drawPixelMatrix(activePlayerSprite, drawX, playerDrawY, 1, player.facingLeft);
+    }
+
+    function drawRainbowSuffocateOverlay() {
+      if (cheats.rainbowTouchTimer <= 0) return;
+
+      const intensity = Math.min(0.65, cheats.rainbowTouchTimer / 75);
+      const hueShift = Math.floor(frameCount * 5) % 360;
+
+      ctx.fillStyle = `hsla(${hueShift}, 95%, 60%, ${intensity * 0.35})`;
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      const cornerSize = 34;
+      ctx.fillStyle = `rgba(220, 20, 45, ${intensity * 0.72})`;
+      ctx.fillRect(0, 0, cornerSize, cornerSize);
+      ctx.fillRect(GAME_WIDTH - cornerSize, 0, cornerSize, cornerSize);
+      ctx.fillRect(0, GAME_HEIGHT - cornerSize, cornerSize, cornerSize);
+      ctx.fillRect(GAME_WIDTH - cornerSize, GAME_HEIGHT - cornerSize, cornerSize, cornerSize);
+
+      ctx.fillStyle = `rgba(255, 65, 90, ${intensity * 0.55})`;
+      ctx.fillRect(cornerSize * 0.5, 0, cornerSize * 0.6, cornerSize * 0.55);
+      ctx.fillRect(GAME_WIDTH - cornerSize * 1.1, 0, cornerSize * 0.6, cornerSize * 0.55);
+      ctx.fillRect(cornerSize * 0.5, GAME_HEIGHT - cornerSize * 0.55, cornerSize * 0.6, cornerSize * 0.55);
+      ctx.fillRect(GAME_WIDTH - cornerSize * 1.1, GAME_HEIGHT - cornerSize * 0.55, cornerSize * 0.6, cornerSize * 0.55);
+    }
+
+    function drawHUD() {
+      if (!settings.showHud) return;
+
+      ctx.fillStyle = 'rgba(17, 17, 25, 0.65)';
+      ctx.fillRect(0, 0, GAME_WIDTH, 16);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`SCORE: ${score}`, 10, 11);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd166';
+      if (cheats.maze3D) {
+        ctx.fillText(`3D MAZE #${mazeState.mazesCleared + 1} - FIND GOLD`, GAME_WIDTH / 2, 11);
+      } else if (cheats.waterSim) {
+        ctx.fillText(`WATER SIM [BETA] - CLICK/HOLD TO POUR`, GAME_WIDTH / 2, 11);
+      } else if (cheats.spawnTool !== 'NONE') {
+        ctx.fillText(`CLICK MAP TO SPAWN: ${cheats.spawnTool}`, GAME_WIDTH / 2, 11);
+      } else if (cheats.nightmareMode) {
+        const milesText = nightmare.distanceMiles.toFixed(2);
+        const statusText = nightmare.monsterBanished ? 'MONSTER GONE!' : `${milesText} / 5.00 MI`;
+        ctx.fillText(`NIGHTMARE: ${statusText}`, GAME_WIDTH / 2, 11);
+      } else {
+        ctx.fillText(`STAGE ${currentLevelIndex + 1}/${LEVELS.length}`, GAME_WIDTH / 2, 11);
+      }
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText(`LIVES: ${'♥'.repeat(Math.max(0, lives))}`, GAME_WIDTH - 10, 11);
+    }
+
+    function drawOverlay(title, subtitle, titleColor) {
+      ctx.fillStyle = 'rgba(13, 14, 22, 0.84)';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#111119';
+      ctx.font = 'bold 22px "Courier New", monospace';
+      ctx.fillText(title, GAME_WIDTH / 2 + 1, GAME_HEIGHT / 2 - 13);
+
+      ctx.fillStyle = titleColor;
+      ctx.fillText(title, GAME_WIDTH / 2, GAME_HEIGHT / 2 - 14);
+
+      ctx.fillStyle = '#f4f4f8';
+      ctx.font = '11px "Courier New", monospace';
+      ctx.fillText(subtitle, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 12);
+    }
+
+    function render() {
+      if (gameState === 'START') {
+        drawStartScreen();
+        drawCheatMenu();
+        return;
+      }
+
+      if (cheats.maze3D) {
+        drawMaze3DView();
+        drawHUD();
+        if (gameState === 'GAMEOVER') {
+          drawOverlay('GAME OVER', `Final Score: ${score} - Press R to Retry`, '#e63946');
+        } else if (gameState === 'VICTORY') {
+          drawOverlay('YOU WIN!', `Final Score: ${score} - Press R to Play Again`, '#52b788');
+        }
+        drawCheatMenu();
+        return;
+      }
+
+      ctx.save();
+      const shakeX = nightmare.shakeFrames > 0 ? Math.round((Math.random() - 0.5) * 4) : 0;
+      const shakeY = nightmare.shakeFrames > 0 ? Math.round((Math.random() - 0.5) * 4) : 0;
+
+      drawBackground();
+
+      ctx.translate(-Math.round(cameraX) + shakeX, shakeY);
+
+      drawTiles();
+      drawSpikes();
+      drawGoal();
+
+      for (const gem of gems) {
+        if (!gem.collected) {
+          const bobY = Math.sin(frameCount * 0.05 + gem.bobOffset) * 1.2;
+          drawPixelMatrix(GEM_SPRITE, gem.x, gem.y + bobY, 1, false);
+
+          if ((frameCount + gem.bobOffset * 10) % 60 < 12) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(Math.round(gem.x + 3), Math.round(gem.y + bobY + 3), 2, 2);
+          }
+        }
+      }
+
+      const animTick = Math.floor(frameCount / 22) % 2 === 0;
+      const rainbowColors = ['#ff595e', '#ff924c', '#ffca3a', '#8ac926', '#1982c4', '#b56576'];
+      for (const enemy of enemies) {
+        const isZombie = enemy.kind === 'ZOMBIE' || (enemy.kind !== 'RAINBOW' && cheats.jellyZombieSwap);
+        const isRainbow = enemy.kind === 'RAINBOW';
+        const rainbowTint = isRainbow ? rainbowColors[Math.floor(frameCount / 6) % rainbowColors.length] : null;
+        const flip = enemy.vx < 0;
+
+        if (isZombie) {
+          const zSprite = animTick ? ZOMBIE_FRAME_1 : ZOMBIE_FRAME_2;
+          drawPixelMatrix(zSprite, enemy.x - 2, enemy.y - 3, 1, flip, rainbowTint);
+        } else {
+          const sSprite = animTick ? SLIME_FRAME_1 : SLIME_FRAME_2;
+          drawPixelMatrix(sSprite, enemy.x - 2, enemy.y - 3, 1, flip, rainbowTint);
+        }
+      }
+
+      drawPlayerCharacter();
+      drawNightmareMonster();
+      drawWaterDrops();
+
+      if (settings.particlesEnabled) {
+        for (const p of particles) {
+          ctx.fillStyle = p.color;
+          ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+        }
+
+        const env = getCurrentEnv();
+        for (const f of fireflies) {
+          const fy = f.y + Math.sin(frameCount * 0.03 + f.phase) * 3;
+          const glow = Math.sin(frameCount * 0.06 + f.phase) > 0;
+          if (env === 'COTTON_CANDY') {
+            ctx.fillStyle = glow ? '#ffffff' : '#ff9ebb';
+          } else if (env === 'DESERT') {
+            ctx.fillStyle = glow ? '#ffd166' : '#e07a38';
+          } else if (env === 'MOUNTAINS') {
+            ctx.fillStyle = glow ? '#e9ecef' : '#90e0ef';
+          } else {
+            ctx.fillStyle = glow ? '#ffd166' : 'rgba(255, 209, 102, 0.35)';
+          }
+          ctx.fillRect(Math.round(f.x + cameraX), Math.round(fy), 1, 1);
+        }
+      }
+
+      ctx.restore();
+
+      drawRainbowSuffocateOverlay();
+
+      if (cheats.nightmareMode) {
+        ctx.fillStyle = 'rgba(10, 2, 8, 0.24)';
+        ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+      }
+
+      drawHUD();
+
+      if (gameState === 'GAMEOVER') {
+        drawOverlay('GAME OVER', `Final Score: ${score} - Press R to Retry`, '#e63946');
+      } else if (gameState === 'VICTORY') {
+        drawOverlay('YOU WIN!', `Final Score: ${score} - Press R to Play Again`, '#52b788');
+      }
+
+      drawCheatMenu();
+    }
+
+    function gameLoop(timestamp) {
+      if (!lastTimestamp) lastTimestamp = timestamp;
+      const delta = timestamp - lastTimestamp;
+      lastTimestamp = timestamp;
+
+      accumulator += Math.min(delta, 100);
+
+      while (accumulator >= STEP_MS) {
+        update();
+        accumulator -= STEP_MS;
+      }
+
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    loadLevel(0);
+    applyZoomStyle();
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
